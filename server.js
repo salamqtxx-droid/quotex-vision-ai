@@ -13,19 +13,28 @@ const PORT = Number(process.env.PORT || 3000);
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
+const CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || "";
+const CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY || "";
+const CLOUDFLARE_MODEL = process.env.CLOUDFLARE_MODEL || "@cf/meta/llama-3.2-11b-vision-instruct";
+const cloudflareReady = Boolean(CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_API_TOKEN);
 const MAX_IMAGE_CHARS = 6_000_000;
 
 const openai = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 45_000, maxRetries: 1 })
   : null;
 
-// AI_PROVIDER: auto (default, Gemini first when its key is set), gemini, openai.
+// AI_PROVIDER: auto (default, Gemini first when its key is set), gemini, openai, cloudflare.
+// Cloudflare Workers AI is also an automatic fallback in auto mode when
+// CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN are set and the primary fails.
 const requestedProvider = (process.env.AI_PROVIDER || "auto").toLowerCase();
 const provider = requestedProvider === "gemini" ? "gemini"
   : requestedProvider === "openai" ? "openai"
-  : GEMINI_API_KEY ? "gemini" : "openai";
-const MODEL = provider === "gemini" ? GEMINI_MODEL : OPENAI_MODEL;
-const visionReady = provider === "gemini" ? Boolean(GEMINI_API_KEY) : Boolean(openai);
+  : requestedProvider === "cloudflare" ? "cloudflare"
+  : GEMINI_API_KEY ? "gemini" : openai ? "openai" : "cloudflare";
+const MODEL = provider === "gemini" ? GEMINI_MODEL
+  : provider === "cloudflare" ? CLOUDFLARE_MODEL : OPENAI_MODEL;
+const visionReady = provider === "gemini" ? Boolean(GEMINI_API_KEY)
+  : provider === "cloudflare" ? cloudflareReady : Boolean(openai);
 
 async function geminiRequest(model, prompt, mimeType, base64Data) {
   const controller = new AbortController();
@@ -95,8 +104,80 @@ async function analyzeWithGemini(prompt, imageDataUrl) {
   throw lastError;
 }
 
-async function askModel(prompt, image) {
+async function cloudflareRequest(model, prompt, imageDataUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/${model}`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${CLOUDFLARE_API_TOKEN}`
+        },
+        body: JSON.stringify({
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: imageDataUrl } }
+            ]
+          }],
+          temperature: 0.2,
+          max_tokens: 700
+        })
+      }
+    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || payload?.success === false) {
+      const message = payload?.errors?.[0]?.message
+        || payload?.error?.message
+        || `Cloudflare request failed (${response.status})`;
+      throw Object.assign(new Error(message), {
+        status: response.status,
+        code: payload?.errors?.[0]?.code || null
+      });
+    }
+    const result = payload?.result ?? payload;
+    if (typeof result?.response === "string") return result.response;
+    const content = result?.choices?.[0]?.message?.content;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) return content.map(part => part.text || "").join("");
+    return "";
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw Object.assign(new Error("Cloudflare request timed out"), { name: "APIConnectionTimeoutError" });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function analyzeWithCloudflare(prompt, imageDataUrl) {
+  const fallbackModels = (process.env.CLOUDFLARE_FALLBACK_MODELS || "@cf/meta/llama-4-scout-17b-16e-instruct")
+    .split(",").map(m => m.trim()).filter(Boolean);
+  const models = [...new Set([CLOUDFLARE_MODEL, ...fallbackModels])];
+  let lastError = null;
+  for (const model of models) {
+    try {
+      const text = await cloudflareRequest(model, prompt, imageDataUrl);
+      if (text) return text;
+      lastError = new Error("Cloudflare returned an empty response");
+    } catch (error) {
+      lastError = error;
+      console.warn(`Cloudflare model ${model} failed:`, error?.status || error?.name, error?.message);
+      if ([400, 401, 403].includes(error?.status)) throw error;
+    }
+  }
+  throw lastError;
+}
+
+async function askPrimary(prompt, image) {
   if (provider === "gemini") return analyzeWithGemini(prompt, image);
+  if (provider === "cloudflare") return analyzeWithCloudflare(prompt, image);
   const result = await openai.responses.create({
     model: OPENAI_MODEL,
     input: [{
@@ -108,6 +189,20 @@ async function askModel(prompt, image) {
     }]
   });
   return result.output_text || "";
+}
+
+async function askModel(prompt, image) {
+  try {
+    return await askPrimary(prompt, image);
+  } catch (error) {
+    // Automatic Cloudflare fallback: Gemini/OpenAI busy, quota or down.
+    if (provider !== "cloudflare" && cloudflareReady) {
+      console.warn(`Primary provider ${provider} failed, trying Cloudflare fallback:`,
+        error?.status || error?.name, error?.message);
+      return analyzeWithCloudflare(prompt, image);
+    }
+    throw error;
+  }
 }
 
 app.disable("x-powered-by");
@@ -150,6 +245,7 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     visionReady,
+    cloudflareConfigured: cloudflareReady,
     provider,
     model: MODEL,
     maxImageBytes: 4_500_000,
@@ -188,7 +284,7 @@ app.post("/api/analyze", async (req, res) => {
   res.set("Cache-Control", "no-store");
   try {
     if (!visionReady) {
-      return res.status(503).json({ error: "AI service is not configured. Add GEMINI_API_KEY (free from Google AI Studio) or OPENAI_API_KEY in Render > Environment." });
+      return res.status(503).json({ error: "AI service is not configured. Add GEMINI_API_KEY (free from Google AI Studio), CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, or OPENAI_API_KEY in Render > Environment." });
     }
 
     const { image, timeframe, asset } = req.body ?? {};
@@ -250,11 +346,11 @@ Rules: use CALL only if bullish_score is ${minScore} or more, PUT only if bearis
     });
     const messages = {
       400: `AI provider (${provider}) rejected the request (bad image, invalid key, or unsupported model setting). Try a clearer, smaller screenshot; if it repeats, check the API key and model in Render > Environment.`,
-      401: `AI key was rejected by ${provider} (invalid or revoked key). Replace ${provider === "gemini" ? "GEMINI_API_KEY" : "OPENAI_API_KEY"} in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat.`,
+      401: `AI key was rejected by ${provider} (invalid or revoked key). Replace ${provider === "gemini" ? "GEMINI_API_KEY" : provider === "cloudflare" ? "CLOUDFLARE_API_TOKEN" : "OPENAI_API_KEY"} in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat.`,
       403: `AI key was rejected or this key/project cannot use the configured ${provider} model. Check the key, project model access and billing/quota, or change the model in Render > Environment.`,
       404: `Configured AI model "${MODEL}" was not found for this key/project. Change the model in Render > Environment to a vision model your project can use, then redeploy.`,
       408: "AI request timed out. Try again with a smaller screenshot.",
-      503: "Gemini model ekhn high demand e ache (503). Kichukhon por abar try koro.",
+      503: "AI model ekhn high demand e ache (503). Kichukhon por abar try koro.",
       429: provider === "gemini" ? "Gemini free quota/rate limit hit. Wait a minute or until the daily free limit resets, or use another Gemini key/project." : "OpenAI quota/rate limit hit — usually no credit/billing on the OpenAI account, or too many requests. Check OpenAI billing and usage limits, then try again."
     };
     if (/api key not valid|invalid api key/i.test(error?.message || "")) error.status = 401;
@@ -279,5 +375,5 @@ app.use((error, _req, res, _next) => {
 app.listen(PORT, () => {
   console.log(`Quotex Vision AI listening on http://localhost:${PORT}`);
   console.log(`AI provider: ${provider}, model: ${MODEL}, ready: ${visionReady}`);
-  if (!visionReady) console.warn("AI is disabled: configure GEMINI_API_KEY or OPENAI_API_KEY");
+  if (!visionReady) console.warn("AI is disabled: configure GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, or OPENAI_API_KEY");
 });
