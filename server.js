@@ -89,8 +89,8 @@ Consider the latest visible candles, candle body/wick proportions, momentum, vis
 If the chart is unclear, cropped, too small, obscured, or the candle sequence cannot be read, choose WAIT and set data_quality to "low".
 Scores are subjective visual-evidence scores, NOT calibrated probabilities, win rates, or likelihood guarantees.
 Avoid overconfidence. A CALL/PUT is only a tentative directional assessment; WAIT is preferred when evidence is mixed.
-User-selected asset: ${asset}
-User-selected timeframe: ${timeframe}
+User-selected asset: ${asset} (if this says auto-detect, read the asset/pair label visibly shown in the screenshot and return it in asset_detected; never guess a label that is not visible)
+User-selected timeframe: ${timeframe} (also return the timeframe visibly shown in the screenshot in timeframe_detected when readable)
 
 Return one JSON object only, with exactly these fields:
 {
