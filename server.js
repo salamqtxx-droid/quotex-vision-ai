@@ -18,6 +18,9 @@ const openai = process.env.OPENAI_API_KEY
   : null;
 
 app.disable("x-powered-by");
+// Render sits behind a proxy; without this express-rate-limit rejects
+// requests carrying X-Forwarded-For in production.
+app.set("trust proxy", 1);
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {

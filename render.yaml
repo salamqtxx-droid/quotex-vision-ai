@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: qtx-vision-ai
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: OPENAI_MODEL
+        value: gpt-4.1-mini
+      - key: MAX_REQUESTS_PER_MINUTE
+        value: "12"
+      # Set this in the Render dashboard only. Never commit a real key.
+      - key: OPENAI_API_KEY
+        sync: false
