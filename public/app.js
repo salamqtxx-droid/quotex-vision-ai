@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   stream: null, uploadedDataUrl: null, busy: false, lastBoundary: null,
-  timerId: null, countdownId: null, signals: [], speechQueue: [], speaking: false
+  verifying: false, shotAt: null, resultFor: null, timerId: null, countdownId: null, signals: [], speechQueue: [], speaking: false
 };
 
 // Android/iOS phone browsers do not expose getDisplayMedia(), so screen
@@ -116,6 +116,7 @@ function canvasToDataUrl(source) {
   return canvas.toDataURL("image/jpeg", 0.82);
 }
 async function loadScreenshot(file) {
+  if (state.busy) { toast("Aager analysis sesh hok, tarpor upload koro."); $("uploadInput").value = ""; return; }
   if (!file || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     toast("Choose a JPG, PNG or WebP screenshot."); return;
   }
@@ -126,6 +127,7 @@ async function loadScreenshot(file) {
     image.src = url;
     await image.decode();
     state.uploadedDataUrl = canvasToDataUrl(image);
+    state.shotAt = Math.min(Date.now(), file.lastModified || Date.now());
     $("previewPlaceholder").hidden = false;
     $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Auto analysis starting · upload a fresh screenshot for each check.</small>";
     $("screenVideo").classList.remove("active");
@@ -151,18 +153,21 @@ async function analyze({ automatic = false } = {}) {
   $("analyzeBtn").textContent = "Analyzing chart…";
   try {
     const image = captureFrame();
+    const capturedAt = state.stream ? Date.now() : state.shotAt;
+    const timeframe = Number($("timeframeSelect").value);
     const response = await fetch("/api/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         image,
+        minScore: Number($("minScoreSelect").value),
         asset: $("assetInput").value.trim().slice(0, 40) || "Auto-detect from screenshot",
         timeframe: $("timeframeSelect").selectedOptions[0].text
       })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Analysis failed (${response.status})`);
-    displaySignal(data, automatic);
+    displaySignal(data, automatic, capturedAt, timeframe);
   } catch (error) {
     toast(error.message || "Analysis failed. Please retry.");
     announceError(error.message || "");
@@ -174,7 +179,7 @@ async function analyze({ automatic = false } = {}) {
 }
 $("analyzeBtn").addEventListener("click", () => analyze());
 
-function displaySignal(data, automatic) {
+function displaySignal(data, automatic, capturedAt, selectedTimeframe) {
   const signal = ["CALL", "PUT", "WAIT"].includes(data.signal) ? data.signal : "WAIT";
   const quality = ["low", "medium", "high"].includes(data.data_quality) ? data.data_quality : "low";
   const normalized = { ...data, signal: quality === "low" ? "WAIT" : signal, data_quality: quality };
@@ -208,17 +213,27 @@ function displaySignal(data, automatic) {
   $("cautionText").textContent = safeText(normalized.caution, "Visual analysis can be wrong.");
   const now = new Date();
   $("signalTimestamp").textContent = now.toLocaleTimeString();
+  // The signal is for the candle that opens after the captured one.
+  const seconds = detectedSeconds || selectedTimeframe;
+  const tfMs = seconds * 1000;
+  const openAt = (Math.floor(capturedAt / tfMs) + 1) * tfMs;
+  const late = normalized.signal !== "WAIT" && Date.now() > openAt + Math.min(3000, tfMs / 4);
+  if (late) {
+    $("signalSummary").textContent = "LATE SIGNAL: candle already shuru hoye geche. Entry nio na (win rate e count hobe na).";
+    toast("Late signal. Ei candle e entry nio na.");
+  }
   const entry = {
+    openAt, closeAt: openAt + tfMs, tfMs, late, result: null,
     id: makeId(), signal: normalized.signal, time: now.toISOString(),
     asset: $("assetInput").value.trim() || "Unknown",
     quality, confidence: safeText(normalized.confidence, "LOW"),
-    outcome: null, source: automatic ? "AUTO" : "MANUAL"
+    source: automatic ? "AUTO" : "MANUAL"
   };
   state.signals.unshift(entry);
   state.signals = state.signals.slice(0, MAX_HISTORY);
   persistJournal();
   renderJournal();
-  if ($("voiceToggle").checked) announce(normalized);
+  if ($("voiceToggle").checked && !late) announce(normalized);
 }
 function parseTimeframeSeconds(value) {
   if (typeof value !== "string") return null;
@@ -239,10 +254,24 @@ function makeId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function resultFrom(signal, direction) {
+  if (direction === "FLAT") return "DRAW";
+  return (signal === "CALL") === (direction === "UP") ? "WIN" : "LOSS";
+}
+// Older journal entries stored only the observed direction.
+function resultOf(item) {
+  if (item.result) return item.result;
+  if (item.signal !== "WAIT" && (item.outcome === "UP" || item.outcome === "DOWN")) return resultFrom(item.signal, item.outcome);
+  return null;
+}
 function renderJournal() {
-  const verified = state.signals.filter(item => item.outcome && item.outcome !== "UNCLEAR");
+  const counted = state.signals.filter(item => !item.late).map(resultOf);
+  const wins = counted.filter(r => r === "WIN").length;
+  const losses = counted.filter(r => r === "LOSS").length;
   $("recordCount").textContent = state.signals.length;
-  $("verifiedCount").textContent = verified.length;
+  $("winCount").textContent = wins;
+  $("lossCount").textContent = losses;
+  $("winRate").textContent = wins + losses ? `${Math.round(wins * 100 / (wins + losses))}%` : "—";
   const host = $("historyList");
   if (!state.signals.length) {
     host.innerHTML = '<div class="empty-state">Your analyzed signals will appear here.</div>'; return;
@@ -251,16 +280,74 @@ function renderJournal() {
     const date = new Date(item.time);
     const time = Number.isNaN(date.getTime()) ? "Unknown time" : date.toLocaleString();
     const klass = item.signal === "CALL" ? "call-text" : item.signal === "PUT" ? "put-text" : "wait-text";
-    const outcome = item.outcome ? `<span class="verified">Observed: ${escapeHtml(item.outcome)}</span>` : "";
-    const canVerify = !item.outcome && item.signal !== "WAIT";
+    const result = resultOf(item);
+    const open = item.signal !== "WAIT" && !result;
+    const badge = result
+      ? `<b class="${result === "WIN" ? "call-text" : result === "LOSS" ? "put-text" : "wait-text"}">${escapeHtml(result)}</b>`
+      : `<small>${item.signal === "WAIT" ? "No trade" : "Pending"}</small>`;
+    const id = escapeHtml(item.id);
     return `<article class="history-item">
-      <div><b class="${klass}">${escapeHtml(item.signal)}</b> <small>· ${escapeHtml(item.asset)} · ${escapeHtml(item.source)}</small><br><small>${escapeHtml(time)}</small></div>
-      <div>${outcome || `<small>${escapeHtml(item.quality)} quality</small>`}</div>
-      <div class="history-actions">${canVerify ? `<button class="mini-button" data-verify="${escapeHtml(item.id)}">Record candle outcome</button>` : ""}</div>
+      <div><b class="${klass}">${escapeHtml(item.signal)}</b> <small>· ${escapeHtml(item.asset)} · ${escapeHtml(item.source)}${item.late ? " · LATE" : ""}</small><br><small>${escapeHtml(time)}</small></div>
+      <div>${badge}</div>
+      <div class="history-actions">${open ? `<button class="mini-button" data-shot="${id}">Result screenshot</button><button class="mini-button" data-verify="${id}">Manual</button>` : ""}</div>
     </article>`;
   }).join("");
 }
+function candlePosition(item, at) {
+  if (!item.closeAt || at < item.closeAt) return 0;
+  return 1 + Math.floor((at - item.closeAt) / item.tfMs);
+}
+async function checkResult(item, image, position) {
+  state.verifying = true;
+  try {
+    const response = await fetch("/api/result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image, position })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !["UP", "DOWN", "FLAT"].includes(data.direction)) throw new Error("unreadable");
+    item.result = resultFrom(item.signal, data.direction);
+    persistJournal(); renderJournal();
+    toast(`${item.asset} ${item.signal}: ${item.result}`);
+    if ($("voiceToggle").checked) speak(`Result: ${item.result}`, "en-US");
+  } catch {
+    toast("Result pora gelo na. Journal theke Manual chap daw.");
+  } finally { state.verifying = false; }
+}
+// Screen-share mode: check each pending signal once its candle has closed.
+function verifyPending() {
+  if (!state.stream || state.verifying || $("screenVideo").readyState < 2) return;
+  const now = Date.now();
+  const item = state.signals.find(entry => entry.signal !== "WAIT" && !resultOf(entry)
+    && !entry.checked && entry.closeAt && now >= entry.closeAt + 2000);
+  if (!item) return;
+  item.checked = true; // one automatic attempt only
+  const position = candlePosition(item, now);
+  if (position > 4) { persistJournal(); return; }
+  checkResult(item, canvasToDataUrl($("screenVideo")), position);
+}
+// Phone mode: upload a screenshot taken after the predicted candle closed.
+$("resultInput").addEventListener("change", async event => {
+  const file = event.target.files?.[0];
+  const item = state.signals.find(entry => entry.id === state.resultFor);
+  event.target.value = "";
+  if (!file || !item || state.verifying) return;
+  const position = candlePosition(item, Math.min(Date.now(), file.lastModified || Date.now()));
+  if (position < 1) { toast("Ei screenshot candle close hobar aager. Close hole notun screenshot nao."); return; }
+  if (position > 4) { toast("Onek deri hoye geche. Manual e result daw."); return; }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    await checkResult(item, canvasToDataUrl(image), position);
+  } catch { toast("Could not read that image."); }
+  finally { URL.revokeObjectURL(url); }
+});
 $("historyList").addEventListener("click", event => {
+  const shot = event.target.closest("[data-shot]");
+  if (shot) { state.resultFor = shot.dataset.shot; $("resultInput").click(); return; }
   const button = event.target.closest("[data-verify]");
   if (!button) return;
   $("outcomeSignalId").value = button.dataset.verify;
@@ -270,8 +357,8 @@ $("outcomeDialog").addEventListener("click", event => {
   const button = event.target.closest("[data-outcome]");
   if (!button) return;
   const item = state.signals.find(entry => entry.id === $("outcomeSignalId").value);
-  if (item) {
-    item.outcome = button.dataset.outcome;
+  if (item && button.dataset.outcome !== "UNCLEAR") {
+    item.result = resultFrom(item.signal, button.dataset.outcome);
     persistJournal(); renderJournal();
   }
   $("outcomeDialog").close();
@@ -379,10 +466,11 @@ function schedulerTick() {
   const now = Date.now();
   const remainingMs = timeframe * 1000 - (now % (timeframe * 1000));
   $("countdown").textContent = `${Math.ceil(remainingMs / 1000)}s`;
-  if (!$("autoToggle").checked || !state.stream || document.hidden || state.busy) return;
+  verifyPending();
+  if (!$("autoToggle").checked || !state.stream || state.busy) return;
   const boundary = Math.floor(now / (timeframe * 1000)) + 1;
   const targetMs = boundary * timeframe * 1000 - lead * 1000;
-  if (now >= targetMs && now < targetMs + 900 && state.lastBoundary !== boundary) {
+  if (now >= targetMs && now < targetMs + 1500 && state.lastBoundary !== boundary) {
     state.lastBoundary = boundary;
     analyze({ automatic: true });
   }

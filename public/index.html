@@ -51,7 +51,8 @@
           <div class="field-grid">
             <label class="field">Asset / pair (auto)<input id="assetInput" value="" placeholder="Auto — screenshot theke detect hobe" maxlength="40" autocomplete="off"></label>
             <label class="field">Candle timeframe<select id="timeframeSelect"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="30">30 seconds</option><option value="15">15 seconds</option><option value="5">5 seconds</option></select></label>
-            <label class="field">Analyze before close<select id="leadSelect"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="3">3 seconds</option></select></label>
+            <label class="field">Analyze before close<select id="leadSelect"><option value="10">10 seconds</option><option value="5">5 seconds</option><option value="3">3 seconds</option><option value="15">15 seconds</option></select></label>
+            <label class="field">Minimum signal score<select id="minScoreSelect"><option value="70">70 (balanced)</option><option value="80">80 (strict, kom signal)</option><option value="75">75</option><option value="65">65 (beshi signal, weak)</option></select></label>
             <label class="field">Announcement language<select id="languageSelect"><option value="both">English + বাংলা</option><option value="en">English only</option><option value="bn">শুধু বাংলা</option></select></label>
           </div>
           <div class="preferences">
@@ -87,9 +88,10 @@
       <aside class="side-column">
         <section class="panel side-panel">
           <div class="panel-heading"><div><span class="step">04 / TRACKING</span><h2>Signal journal</h2></div><button class="link-button" id="clearHistoryBtn">Clear</button></div>
-          <div class="journal-summary"><div><small>RECORDED SIGNALS</small><b id="recordCount">0</b></div><div><small>MANUALLY VERIFIED</small><b id="verifiedCount">0</b></div></div>
+          <div class="journal-summary"><div><small>RECORDED SIGNALS</small><b id="recordCount">0</b></div><div><small>WIN RATE</small><b id="winRate">—</b></div><div><small>WIN</small><b id="winCount">0</b></div><div><small>LOSS</small><b id="lossCount">0</b></div></div>
+          <input id="resultInput" type="file" accept="image/jpeg,image/png,image/webp" hidden>
           <div id="historyList" class="history-list"><div class="empty-state">Your analyzed signals will appear here.</div></div>
-          <p class="helper">After the candle closes, you can manually record what happened. Accuracy is calculated only from manually verified outcomes, not assumed by the AI.</p>
+          <p class="helper">Screen share e candle close hole WIN/LOSS auto ase. Phone e: candle close howar sathe sathe screenshot niye Result screenshot chap daw. AI vul porte pare, majhe majhe milie dekho.</p>
         </section>
         <section class="panel side-panel safety-panel">
           <div class="safety-title"><span>ⓘ</span><b>Use responsibly</b></div>
