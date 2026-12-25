@@ -127,10 +127,12 @@ async function loadScreenshot(file) {
     await image.decode();
     state.uploadedDataUrl = canvasToDataUrl(image);
     $("previewPlaceholder").hidden = false;
-    $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Manual analysis only · upload a fresh screenshot for each check.</small>";
+    $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Auto analysis starting · upload a fresh screenshot for each check.</small>";
     $("screenVideo").classList.remove("active");
-    $("captureMeta").textContent = `Screenshot ready · ${(file.size / 1024).toFixed(0)} KB`;
-    toast("Screenshot ready. Run manual analysis.");
+    $("captureMeta").textContent = `Screenshot ready · ${(file.size / 1024).toFixed(0)} KB · auto analyzing`;
+    toast("Screenshot ready. Auto analysis starting…");
+    // Auto-analyze as soon as a screenshot is uploaded (no button press needed).
+    analyze();
   } catch { toast("Could not read that image. Try another screenshot."); }
   finally { URL.revokeObjectURL(url); $("uploadInput").value = ""; }
 }
