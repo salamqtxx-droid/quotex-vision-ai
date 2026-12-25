@@ -165,6 +165,7 @@ async function analyze({ automatic = false } = {}) {
     displaySignal(data, automatic);
   } catch (error) {
     toast(error.message || "Analysis failed. Please retry.");
+    announceError(error.message || "");
   } finally {
     state.busy = false;
     $("analyzeBtn").disabled = false;
@@ -280,8 +281,22 @@ $("clearHistoryBtn").addEventListener("click", () => {
   state.signals = []; persistJournal(); renderJournal();
 });
 
+function findVoice(lang) {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = speechSynthesis.getVoices();
+  return voices.find(item => item.lang.toLowerCase() === lang.toLowerCase())
+    || voices.find(item => item.lang.toLowerCase().replace("_", "-").startsWith(lang.split("-")[0]))
+    || null;
+}
+function unlockVoice() {
+  // Android Chrome often keeps speechSynthesis paused until a user tap.
+  if (!("speechSynthesis" in window)) return;
+  speechSynthesis.getVoices();
+  if (speechSynthesis.paused) speechSynthesis.resume();
+}
 function announce(data) {
   if (!("speechSynthesis" in window)) { toast("Speech output is not supported by this browser."); return; }
+  unlockVoice();
   const asset = $("assetInput").value.trim() || "Selected asset";
   const signal = data.signal;
   const english = signal === "WAIT"
@@ -291,21 +306,61 @@ function announce(data) {
     ? `${asset}। বাজারের অবস্থা পরিষ্কার নয়। অপেক্ষা করুন। কোনো ট্রেড সিগন্যাল নেই।`
     : `${asset}। পরবর্তী ক্যান্ডেলের সম্ভাব্য দিক ${signal === "CALL" ? "উপরের দিকে, কল" : "নিচের দিকে, পুট"}। বুলিশ স্কোর ${clampScore(data.bullish_score)} এবং বেয়ারিশ স্কোর ${clampScore(data.bearish_score)}।`;
   const language = $("languageSelect").value;
-  const queue = language === "en" ? [[english, "en-US"]]
+  const hasBanglaVoice = Boolean(findVoice("bn-BD"));
+  let queue = language === "en" ? [[english, "en-US"]]
     : language === "bn" ? [[bangla, "bn-BD"]]
     : [[english, "en-US"], [bangla, "bn-BD"]];
+  if (!hasBanglaVoice && language !== "en") {
+    // No Bangla voice on this phone: English voice reading Bangla script is
+    // usually silent, so speak the English version instead of nothing.
+    queue = [[english, "en-US"]];
+    toast("Phone e Bangla voice nai, English voice e bolbe. Settings theke Bangla TTS install korle Bangla shunba.");
+  }
+  speechSynthesis.cancel();
   queue.forEach(([text, lang]) => speak(text, lang));
 }
 function speak(text, lang) {
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = lang;
-  utterance.rate = 0.94;
-  const voices = speechSynthesis.getVoices();
-  const voice = voices.find(item => item.lang.toLowerCase() === lang.toLowerCase())
-    || voices.find(item => item.lang.toLowerCase().startsWith(lang.split("-")[0]));
-  if (voice) utterance.voice = voice;
-  speechSynthesis.speak(utterance);
+  if (!("speechSynthesis" in window)) return;
+  unlockVoice();
+  const doSpeak = () => {
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = lang;
+    utterance.rate = 0.94;
+    utterance.volume = 1;
+    const voice = findVoice(lang);
+    if (voice) utterance.voice = voice;
+    utterance.onerror = () => toast("Voice cholche na. Phone er media volume baraw, tarpor Voice toggle off/on kore test koro.");
+    speechSynthesis.speak(utterance);
+    if (speechSynthesis.paused) speechSynthesis.resume();
+  };
+  // Voices often load async on Android; wait briefly if none are ready yet.
+  if (!speechSynthesis.getVoices().length) {
+    let done = false;
+    const once = () => { if (!done) { done = true; doSpeak(); } };
+    speechSynthesis.addEventListener?.("voiceschanged", once, { once: true });
+    setTimeout(once, 600);
+  } else {
+    doSpeak();
+  }
 }
+function announceError(message) {
+  if (!$("voiceToggle").checked || !("speechSynthesis" in window)) return;
+  const short = /quota|credits/i.test(message)
+    ? "Analysis failed. OpenAI credits sesh. Billing e credit add koro."
+    : /key was rejected/i.test(message)
+      ? "Analysis failed. AI key rejected. Render e notun key bosao."
+      : "Analysis failed. Screen e error ta dekho.";
+  speechSynthesis.cancel();
+  speak(short, "en-US");
+}
+$("voiceToggle").addEventListener("change", () => {
+  unlockVoice();
+  if ($("voiceToggle").checked) {
+    speechSynthesis?.cancel?.();
+    speak("Voice announcements on. Screenshot upload korlei auto analysis hobe.", "en-US");
+  }
+});
+document.addEventListener("pointerdown", unlockVoice, { passive: true });
 
 function updateScheduleLabels() {
   if (!screenShareSupported) { applyScreenShareSupport(); return; }
