@@ -86,7 +86,7 @@ async function analyzeWithGemini(prompt, imageDataUrl, fast = false) {
   if (!match) throw Object.assign(new Error("Invalid image data"), { status: 400 });
   // gemini-flash-latest can return 503 "high demand"; fall back to pinned
   // flash models (separate capacity/quota) before giving up.
-  const fallbackModels = (process.env.GEMINI_FALLBACK_MODELS || "gemini-2.5-flash,gemini-2.5-flash-lite")
+  const fallbackModels = (process.env.GEMINI_FALLBACK_MODELS || "gemini-3.5-flash-lite,gemini-2.5-flash")
     .split(",").map(m => m.trim()).filter(Boolean);
   const models = [...new Set([GEMINI_MODEL, ...fallbackModels])];
   let lastError = null;
@@ -295,9 +295,11 @@ async function askEnsemble(prompt, image, fast = false) {
   settled.forEach((outcome, i) => {
     if (outcome.status === "fulfilled") {
       const match = String(outcome.value).match(/\{[\s\S]*\}/);
-      if (match) {
-        try { results.push({ name: jobs[i].name, data: JSON.parse(match[0]) }); } catch {}
-      }
+      let parsed = null;
+      if (match) { try { parsed = JSON.parse(match[0]); } catch {} }
+      if (parsed) results.push({ name: jobs[i].name, data: parsed });
+      else console.warn(`Ensemble member ${jobs[i].name} returned unparseable output:`,
+        String(outcome.value).slice(0, 200));
     } else {
       console.warn(`Ensemble member ${jobs[i].name} failed:`,
         outcome.reason?.status || outcome.reason?.name, outcome.reason?.message);
