@@ -28,6 +28,8 @@ services:
       # Cloudflare Workers AI free fallback (10,000 Neurons/day).
       - key: CLOUDFLARE_MODEL
         value: "@cf/meta/llama-3.2-11b-vision-instruct"
+      - key: ZAI_API_KEY
+        sync: false
       - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
       - key: CLOUDFLARE_API_TOKEN

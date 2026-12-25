@@ -17,6 +17,9 @@ const CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || "";
 const CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY || "";
 const CLOUDFLARE_MODEL = process.env.CLOUDFLARE_MODEL || "@cf/meta/llama-3.2-11b-vision-instruct";
 const cloudflareReady = Boolean(CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_API_TOKEN);
+const ZAI_API_KEY = process.env.ZAI_API_KEY || process.env.Z_AI_API_KEY || "";
+const ZAI_MODEL = process.env.ZAI_MODEL || "glm-4.6v-flash";
+const zaiReady = Boolean(ZAI_API_KEY);
 const MAX_IMAGE_CHARS = 6_000_000;
 
 const openai = process.env.OPENAI_API_KEY
@@ -175,6 +178,44 @@ async function analyzeWithCloudflare(prompt, imageDataUrl, fast = false) {
   throw lastError;
 }
 
+// Z.ai GLM-4.6V-Flash: free vision model, OpenAI-compatible endpoint.
+async function analyzeWithZai(prompt, imageDataUrl, fast = false) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), fast ? 20_000 : 40_000);
+  try {
+    const response = await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${ZAI_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: ZAI_MODEL,
+        temperature: 0.2,
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            { type: "image_url", image_url: { url: imageDataUrl } }
+          ]
+        }]
+      })
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(body?.error?.message || `Z.ai request failed (${response.status})`);
+      error.status = response.status;
+      throw error;
+    }
+    const text = body?.choices?.[0]?.message?.content;
+    if (!text) throw new Error("Z.ai returned an empty response");
+    return typeof text === "string" ? text : JSON.stringify(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function askPrimary(prompt, image, fast = false) {
   if (provider === "gemini") return analyzeWithGemini(prompt, image, fast);
   if (provider === "cloudflare") return analyzeWithCloudflare(prompt, image, fast);
@@ -213,6 +254,9 @@ async function askEnsemble(prompt, image, fast = false) {
   if (provider !== "cloudflare" && cloudflareReady) {
     jobs.push({ name: "cloudflare", run: () => analyzeWithCloudflare(prompt, image, fast) });
   }
+  if (zaiReady) {
+    jobs.push({ name: "zai", run: () => analyzeWithZai(prompt, image, fast) });
+  }
   const settled = await Promise.allSettled(jobs.map(job => job.run()));
   const results = [];
   settled.forEach((outcome, i) => {
@@ -232,21 +276,26 @@ async function askEnsemble(prompt, image, fast = false) {
   const avg = key => Math.round(results.reduce((sum, r) => sum + (Number(r.data[key]) || 0), 0) / results.length);
   const bullish = avg("bullish_score"), bearish = avg("bearish_score");
   const signals = results.map(r => r.data.signal);
-  const agree = signals[0] === signals[1] && signals[0] !== "WAIT";
-  const conflict = signals.includes("CALL") && signals.includes("PUT");
+  const calls = signals.filter(x => x === "CALL").length;
+  const puts = signals.filter(x => x === "PUT").length;
+  // Majority wins: 2+ of 3 on one side. A 1-1 split (third WAIT/failed) = WAIT.
+  const majority = calls >= 2 && calls > puts ? "CALL"
+    : puts >= 2 && puts > calls ? "PUT" : null;
+  const agree = Boolean(majority);
+  const conflict = calls > 0 && puts > 0 && !majority;
   const primary = results[0].data;
   const merged = {
     ...primary,
     bullish_score: bullish,
     bearish_score: bearish,
     // Both must not fight: CALL vs PUT disagreement means no trade.
-    signal: conflict ? "WAIT" : agree ? signals[0]
-      : bullish > bearish ? "CALL" : bearish > bullish ? "PUT" : "WAIT",
+    signal: majority || (conflict ? "WAIT"
+      : bullish > bearish ? "CALL" : bearish > bullish ? "PUT" : "WAIT"),
     confidence: agree ? "HIGH" : conflict ? "LOW" : "MEDIUM",
     data_quality: results.some(r => r.data.data_quality === "low") && !agree ? "low" : primary.data_quality,
-    reason: results.map(r => `${r.name}: ${r.data.reason || ""}`).join(" | ").slice(0, 400),
+    reason: results.map(r => `${r.name}: ${r.data.reason || ""}`).join(" | ").slice(0, 700),
     caution: conflict
-      ? "Gemini ar Cloudflare ulta signal diche, tai WAIT. " + (primary.caution || "")
+      ? "AI ra ulta signal diche, tai WAIT. " + (primary.caution || "")
       : (primary.caution || "Visual analysis can be wrong.")
   };
   console.log(`Ensemble: ${results.map(r => `${r.name}=${r.data.signal}(${r.data.bullish_score}/${r.data.bearish_score})`).join(" ")} -> ${merged.signal}(${bullish}/${bearish})`);
@@ -294,6 +343,7 @@ app.get("/api/health", (_req, res) => {
     ok: true,
     visionReady,
     cloudflareConfigured: cloudflareReady,
+    zaiConfigured: zaiReady,
     provider,
     model: MODEL,
     maxImageBytes: 4_500_000,
