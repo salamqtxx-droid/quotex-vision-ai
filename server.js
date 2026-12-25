@@ -27,14 +27,12 @@ const provider = requestedProvider === "gemini" ? "gemini"
 const MODEL = provider === "gemini" ? GEMINI_MODEL : OPENAI_MODEL;
 const visionReady = provider === "gemini" ? Boolean(GEMINI_API_KEY) : Boolean(openai);
 
-async function analyzeWithGemini(prompt, imageDataUrl) {
-  const match = imageDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/i);
-  if (!match) throw Object.assign(new Error("Invalid image data"), { status: 400 });
+async function geminiRequest(model, prompt, mimeType, base64Data) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45_000);
+  const timer = setTimeout(() => controller.abort(), 35_000);
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
         signal: controller.signal,
@@ -44,7 +42,7 @@ async function analyzeWithGemini(prompt, imageDataUrl) {
             role: "user",
             parts: [
               { text: prompt },
-              { inline_data: { mime_type: match[1].toLowerCase(), data: match[2] } }
+              { inline_data: { mime_type: mimeType, data: base64Data } }
             ]
           }],
           generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
@@ -69,6 +67,32 @@ async function analyzeWithGemini(prompt, imageDataUrl) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function analyzeWithGemini(prompt, imageDataUrl) {
+  const match = imageDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/i);
+  if (!match) throw Object.assign(new Error("Invalid image data"), { status: 400 });
+  // gemini-flash-latest can return 503 "high demand"; fall back to pinned
+  // flash models (separate capacity/quota) before giving up.
+  const fallbackModels = (process.env.GEMINI_FALLBACK_MODELS || "gemini-2.5-flash,gemini-2.5-flash-lite")
+    .split(",").map(m => m.trim()).filter(Boolean);
+  const models = [...new Set([GEMINI_MODEL, ...fallbackModels])];
+  let lastError = null;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await geminiRequest(model, prompt, match[1].toLowerCase(), match[2]);
+      } catch (error) {
+        lastError = error;
+        const retryable = error?.name === "APIConnectionTimeoutError"
+          || [429, 500, 502, 503, 504].includes(error?.status);
+        console.warn(`Gemini model ${model} attempt ${attempt + 1} failed:`, error?.status || error?.name, error?.message);
+        if (!retryable) throw error;
+        if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
+  }
+  throw lastError;
 }
 
 app.disable("x-powered-by");
@@ -201,6 +225,7 @@ Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. N
       403: `AI key was rejected or this key/project cannot use the configured ${provider} model. Check the key, project model access and billing/quota, or change the model in Render > Environment.`,
       404: `Configured AI model "${MODEL}" was not found for this key/project. Change the model in Render > Environment to a vision model your project can use, then redeploy.`,
       408: "AI request timed out. Try again with a smaller screenshot.",
+      503: "Gemini model ekhn high demand e ache (503). Kichukhon por abar try koro.",
       429: provider === "gemini" ? "Gemini free quota/rate limit hit. Wait a minute or until the daily free limit resets, or use another Gemini key/project." : "OpenAI quota/rate limit hit — usually no credit/billing on the OpenAI account, or too many requests. Check OpenAI billing and usage limits, then try again."
     };
     if (/api key not valid|invalid api key/i.test(error?.message || "")) error.status = 401;
