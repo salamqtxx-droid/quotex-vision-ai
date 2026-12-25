@@ -297,6 +297,22 @@ async function askEnsemble(prompt, image, fast = false) {
       const match = String(outcome.value).match(/\{[\s\S]*\}/);
       let parsed = null;
       if (match) { try { parsed = JSON.parse(match[0]); } catch {} }
+      if (!parsed) {
+        // Some models (Cloudflare Llama) answer in markdown, not JSON.
+        const text = String(outcome.value);
+        const sig = text.match(/signal[^A-Z]*(CALL|PUT|WAIT)/i)?.[1]?.toUpperCase();
+        const bull = text.match(/bullish[^0-9]*(\d{1,3})/i)?.[1];
+        const bear = text.match(/bearish[^0-9]*(\d{1,3})/i)?.[1];
+        if (sig) parsed = {
+          signal: sig,
+          bullish_score: bull ? Number(bull) : sig === "CALL" ? 70 : 40,
+          bearish_score: bear ? Number(bear) : sig === "PUT" ? 70 : 40,
+          confidence: "MEDIUM", data_quality: "medium",
+          asset_detected: "unknown", timeframe_detected: "unknown",
+          reason: text.replace(/[*#]/g, "").slice(0, 160),
+          caution: "Visual analysis can be wrong."
+        };
+      }
       if (parsed) results.push({ name: jobs[i].name, data: parsed });
       else console.warn(`Ensemble member ${jobs[i].name} returned unparseable output:`,
         String(outcome.value).slice(0, 200));
@@ -438,6 +454,23 @@ app.post("/api/analyze", async (req, res) => {
 Analyze only information visibly present in the supplied screenshot. Do not invent price values, indicators, asset labels, countdowns, candle colors or hidden market data.
 Task: assess the possible direction of the NEXT candle from visible price action.
 Consider the latest visible candles, candle body/wick proportions, momentum, visible support/resistance and only indicators that can actually be read.
+
+STRATEGY CHECKLIST (from the user's books — check each visibly, name any match in "reason"):
+Price-action strategies:
+1. Volume Oscillator opposite colour: if a Volume Oscillator panel is visible and its bars are consistently opposite colour to the candles (red candle/green bar, green candle/red bar) with no nearby support/resistance, next candle tends to continue the alternation pattern.
+2. Doji in trend: doji inside a clear uptrend -> next candle green (CALL); doji in clear downtrend -> next red (PUT). Only in trend market, no nearby SNR level.
+3. Gap up/down in trend: gap-up candle in uptrend -> CALL; gap-down in downtrend -> PUT. Trend market only.
+4. SNR level: uptrend price reaching support and holding -> CALL; downtrend price reaching resistance and rejecting -> PUT.
+5. Head vs tail: in continuing uptrend, previous green candle whose upper wick (head) is larger than lower wick (tail) supports CALL; mirror for red in downtrend -> PUT.
+6. Complete V: a completed V (sharp down then sharp up back to start) or inverted V often reverses at completion.
+7. SNR breakout: candle body mostly (60%+) beyond the level -> reversal next candle; body only ~30% beyond -> same direction continuation. Applies in ranging market.
+8. Three White Soldiers: after 3 strong green candles and a pullback, a candle closing above the soldiers' high -> CALL.
+9. Three Black Crows: after 3 strong red candles and a pullback, a candle closing below the crows' low -> PUT.
+Reversal candlestick patterns (stronger at support/resistance or after extended trend):
+Bullish: Abandoned Baby Bottom, Bullish Engulfing, Bullish Doji Star, Bullish Harami, Piercing Line, Morning Star, Hammer (small body, lower shadow 2x+ body, at bottom), Inverted Hammer, Dragonfly Doji, Tweezer Bottoms.
+Bearish: Abandoned Baby Top, Bearish Engulfing, Bearish Doji Star, Bearish Harami, Dark Cloud Cover, Evening Star, Hanging Man (at top), Shooting Star, Gravestone Doji, Tweezer Tops.
+Indecision: Doji, Spinning Top High Wave — these alone mean WAIT unless trend + level confirm direction (strategy 2).
+SCORING: when a checklist strategy or named pattern clearly matches AND trend/level agree, score that side 75-90. Pattern alone without trend/level agreement: 65-74. No pattern and mixed candles: both sides below 65 and WAIT. Do not default to WAIT when a clear pattern + trend alignment is visible.
 If the chart is unclear, cropped, too small, obscured, or the candle sequence cannot be read, choose WAIT and set data_quality to "low".
 Scores are subjective visual-evidence scores, NOT calibrated probabilities, win rates, or likelihood guarantees.
 Avoid overconfidence. A CALL/PUT is only a tentative directional assessment. When one side is clearly stronger, say so; use WAIT when the two sides are close or the chart is unreadable.
