@@ -18,7 +18,7 @@ services:
       - key: OPENAI_MODEL
         value: gpt-4.1-mini
       - key: MAX_REQUESTS_PER_MINUTE
-        value: "12"
+        value: "30"
       # Set these in the Render dashboard only. Never commit a real key.
       # Free Gemini key: Google AI Studio > Get API key.
       - key: GEMINI_API_KEY

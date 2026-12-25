@@ -3,7 +3,7 @@ import express from "express";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import OpenAI from "openai";
-import { normalizeAnalysis } from "./lib/normalize.js";
+import { normalizeAnalysis, minScoreFrom } from "./lib/normalize.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -95,6 +95,21 @@ async function analyzeWithGemini(prompt, imageDataUrl) {
   throw lastError;
 }
 
+async function askModel(prompt, image) {
+  if (provider === "gemini") return analyzeWithGemini(prompt, image);
+  const result = await openai.responses.create({
+    model: OPENAI_MODEL,
+    input: [{
+      role: "user",
+      content: [
+        { type: "input_text", text: prompt },
+        { type: "input_image", image_url: image, detail: "high" }
+      ]
+    }]
+  });
+  return result.output_text || "";
+}
+
 app.disable("x-powered-by");
 // Render sits behind a proxy; without this express-rate-limit rejects
 // requests carrying X-Forwarded-For in production.
@@ -123,12 +138,12 @@ app.use(express.static(path.join(__dirname, "public"), {
 
 const limiter = rateLimit({
   windowMs: 60_000,
-  limit: Number(process.env.MAX_REQUESTS_PER_MINUTE || 12),
+  limit: Number(process.env.MAX_REQUESTS_PER_MINUTE || 30),
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Too many analysis requests. Please wait a moment and try again." }
 });
-app.use("/api/analyze", limiter);
+app.use(["/api/analyze", "/api/result"], limiter);
 
 app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
@@ -140,6 +155,33 @@ app.get("/api/health", (_req, res) => {
     maxImageBytes: 4_500_000,
     service: "Quotex Vision AI"
   });
+});
+
+// Reads the direction of one already-closed candle, used to mark WIN / LOSS.
+app.post("/api/result", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    if (!visionReady) return res.status(503).json({ error: "AI service is not configured." });
+    const { image, position } = req.body ?? {};
+    if (typeof image !== "string" || image.length > MAX_IMAGE_CHARS ||
+        !/^data:image\/(jpeg|png|webp);base64,/i.test(image) ||
+        !Number.isInteger(position) || position < 1 || position > 4) {
+      return res.status(400).json({ error: "Invalid result check request." });
+    }
+    const prompt = `Read this candlestick chart screenshot. The rightmost candle is still forming: call it position 0.
+Count leftwards. Report the candle at position ${position}.
+Green/bullish body = "UP". Red/bearish body = "DOWN". No body (open equals close) = "FLAT".
+If you cannot see that candle clearly, answer "UNKNOWN". Do not guess.
+Return JSON only: {"direction": "UP" | "DOWN" | "FLAT" | "UNKNOWN"}`;
+    const text = await askModel(prompt, image);
+    let direction = "UNKNOWN";
+    try { direction = JSON.parse(text.match(/\{[\s\S]*\}/)[0]).direction; } catch {}
+    if (!["UP", "DOWN", "FLAT"].includes(direction)) direction = "UNKNOWN";
+    return res.json({ direction });
+  } catch (error) {
+    console.error("Result check failed:", { status: error?.status ?? null, name: error?.name ?? null, message: error?.message });
+    return res.status(502).json({ error: "Result check failed." });
+  }
 });
 
 app.post("/api/analyze", async (req, res) => {
@@ -161,13 +203,15 @@ app.post("/api/analyze", async (req, res) => {
       return res.status(400).json({ error: "Invalid asset or timeframe setting." });
     }
 
+    const minScore = minScoreFrom(req.body.minScore);
+
     const prompt = `You are a cautious visual chart-reading assistant. You are NOT a trading oracle.
 Analyze only information visibly present in the supplied screenshot. Do not invent price values, indicators, asset labels, countdowns, candle colors or hidden market data.
 Task: assess the possible direction of the NEXT candle from visible price action.
 Consider the latest visible candles, candle body/wick proportions, momentum, visible support/resistance and only indicators that can actually be read.
 If the chart is unclear, cropped, too small, obscured, or the candle sequence cannot be read, choose WAIT and set data_quality to "low".
 Scores are subjective visual-evidence scores, NOT calibrated probabilities, win rates, or likelihood guarantees.
-Avoid overconfidence. A CALL/PUT is only a tentative directional assessment; WAIT is preferred when evidence is mixed.
+Avoid overconfidence. A CALL/PUT is only a tentative directional assessment. When one side is clearly stronger, say so; use WAIT when the two sides are close or the chart is unreadable.
 User-selected asset: ${asset} (if this says auto-detect, read the asset/pair label visibly shown in the screenshot and return it in asset_detected; never guess a label that is not visible)
 User-selected timeframe: ${timeframe} (also return the timeframe visibly shown in the screenshot in timeframe_detected when readable)
 
@@ -183,24 +227,9 @@ Return one JSON object only, with exactly these fields:
   "reason": "one or two concise sentences",
   "caution": "one concise limitation"
 }
-Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. Never claim guaranteed profits or tell the user to invest a particular amount.`;
+Rules: use CALL only if bullish_score is ${minScore} or more, PUT only if bearish_score is ${minScore} or more, otherwise WAIT. Score honestly; do not inflate to reach that number. If data_quality is low, signal MUST be WAIT and confidence MUST be LOW. Never claim guaranteed profits or tell the user to invest a particular amount.`;
 
-    let textOutput = "";
-    if (provider === "gemini") {
-      textOutput = await analyzeWithGemini(prompt, image);
-    } else {
-      const result = await openai.responses.create({
-        model: OPENAI_MODEL,
-        input: [{
-          role: "user",
-          content: [
-            { type: "input_text", text: prompt },
-            { type: "input_image", image_url: image, detail: "high" }
-          ]
-        }]
-      });
-      textOutput = result.output_text || "";
-    }
+    const textOutput = await askModel(prompt, image);
     const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return res.status(502).json({ error: "The AI response could not be read. Capture the chart again." });
 
@@ -208,7 +237,7 @@ Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. N
     try { parsed = JSON.parse(jsonMatch[0]); }
     catch { return res.status(502).json({ error: "The AI returned invalid structured data. Please retry." }); }
 
-    const data = normalizeAnalysis(parsed);
+    const data = normalizeAnalysis(parsed, minScore);
     return res.json(data);
   } catch (error) {
     // Log status/code/type only — never the API key or image data.
