@@ -42,7 +42,7 @@ async function checkHealth() {
     const response = await fetch("/api/health", { cache: "no-store" });
     if (!response.ok) throw new Error("Server unavailable");
     const data = await response.json();
-    $("healthText").textContent = data.visionReady ? `AI SERVICE READY · ${data.model}` : "AI KEY NOT CONFIGURED";
+    $("healthText").textContent = data.visionReady ? `AI SERVICE READY · ${data.provider || "ai"} · ${data.model}` : "AI KEY NOT CONFIGURED";
     $("healthDot").style.background = data.visionReady ? "var(--green)" : "var(--red)";
     $("healthDot").style.color = data.visionReady ? "var(--green)" : "var(--red)";
   } catch {
@@ -346,7 +346,7 @@ function speak(text, lang) {
 function announceError(message) {
   if (!$("voiceToggle").checked || !("speechSynthesis" in window)) return;
   const short = /quota|credits/i.test(message)
-    ? "Analysis failed. OpenAI credits sesh. Billing e credit add koro."
+    ? "Analysis failed. AI credits ba free quota sesh. Credit add koro ba Gemini key bosao."
     : /key was rejected/i.test(message)
       ? "Analysis failed. AI key rejected. Render e notun key bosao."
       : "Analysis failed. Screen e error ta dekho.";
