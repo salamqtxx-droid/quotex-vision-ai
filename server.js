@@ -5,6 +5,7 @@ import rateLimit from "express-rate-limit";
 import OpenAI from "openai";
 import { normalizeAnalysis, minScoreFrom } from "./lib/normalize.js";
 import path from "node:path";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const app = express();
@@ -393,35 +394,52 @@ app.use(express.static(path.join(__dirname, "public"), {
 
 const limiter = rateLimit({
   windowMs: 60_000,
-  limit: Number(process.env.MAX_REQUESTS_PER_MINUTE || 30),
+  limit: Number(process.env.MAX_REQUESTS_PER_MINUTE || 12),
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Too many analysis requests. Please wait a moment and try again." }
 });
 app.use(["/api/analyze", "/api/result"], limiter);
 
+// Optional app-token lock: set APP_ACCESS_TOKEN_SHA256 in Render to the
+// SHA-256 hex of the token built into the APK. Without it the API is open
+// (anyone with the URL can burn AI quota), so enabling it is recommended.
+const APP_TOKEN_HASH = (process.env.APP_ACCESS_TOKEN_SHA256 || "").trim().toLowerCase();
+function requireAppToken(req, res, next) {
+  if (!APP_TOKEN_HASH) return next();
+  const token = req.get("x-app-token") || "";
+  const hash = createHash("sha256").update(token).digest("hex");
+  const ok = hash.length === APP_TOKEN_HASH.length &&
+    timingSafeEqual(Buffer.from(hash), Buffer.from(APP_TOKEN_HASH));
+  if (!ok) return res.status(401).json({ error: "Unauthorized app. Update the APK." });
+  return next();
+}
+app.use(["/api/analyze", "/api/result"], requireAppToken);
+
 app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({
-    ok: true,
-    visionReady,
-    cloudflareConfigured: cloudflareReady,
-    zaiConfigured: zaiReady,
-    provider,
-    model: MODEL,
-    maxImageBytes: 4_500_000,
-    service: "Quotex Vision AI"
-  });
+  res.json({ ok: true, visionReady, service: "Quotex Vision AI" });
 });
 
 // Reads the direction of one already-closed candle, used to mark WIN / LOSS.
+function validImageDataUrl(image) {
+  if (typeof image !== "string" || image.length > MAX_IMAGE_CHARS) return false;
+  const match = image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return false;
+  try {
+    const head = Buffer.from(match[2].slice(0, 24), "base64");
+    if (match[1] === "jpeg") return head[0] === 0xff && head[1] === 0xd8;
+    if (match[1] === "png") return head[0] === 0x89 && head[1] === 0x50;
+    return head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WEBP";
+  } catch { return false; }
+}
+
 app.post("/api/result", async (req, res) => {
   res.set("Cache-Control", "no-store");
   try {
     if (!visionReady) return res.status(503).json({ error: "AI service is not configured." });
     const { image, position } = req.body ?? {};
-    if (typeof image !== "string" || image.length > MAX_IMAGE_CHARS ||
-        !/^data:image\/(jpeg|png|webp);base64,/i.test(image) ||
+    if (!validImageDataUrl(image) ||
         !Number.isInteger(position) || position < 1 || position > 4) {
       return res.status(400).json({ error: "Invalid result check request." });
     }
@@ -449,14 +467,12 @@ app.post("/api/analyze", async (req, res) => {
     }
 
     const { image, timeframe, asset } = req.body ?? {};
-    if (typeof image !== "string" || !/^data:image\/(jpeg|png|webp);base64,/i.test(image)) {
-      return res.status(400).json({ error: "Upload or capture a JPEG, PNG, or WebP chart image." });
-    }
-    if (image.length > MAX_IMAGE_CHARS) {
-      return res.status(413).json({ error: "Screenshot is too large. Reduce screen resolution and try again." });
+    if (!validImageDataUrl(image)) {
+      return res.status(400).json({ error: "Upload or capture a valid JPEG, PNG, or WebP chart image (max about 4.5 MB)." });
     }
     if (typeof asset !== "string" || asset.length > 40 ||
-        typeof timeframe !== "string" || timeframe.length > 30) {
+        typeof timeframe !== "string" || timeframe.length > 30 ||
+        /[^\w\s\/().\-]/.test(asset) || /[^\w\s]/.test(timeframe)) {
       return res.status(400).json({ error: "Invalid asset or timeframe setting." });
     }
 
