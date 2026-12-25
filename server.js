@@ -128,14 +128,27 @@ Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. N
     const data = normalizeAnalysis(parsed);
     return res.json(data);
   } catch (error) {
-    console.error("Analysis request failed:", error?.message || error);
-    const status = error?.status === 401 || error?.status === 403 ? 502 : 500;
+    // Log status/code/type only — never the API key or image data.
+    console.error("Analysis request failed:", {
+      status: error?.status ?? null,
+      code: error?.code ?? null,
+      type: error?.type ?? null,
+      name: error?.name ?? null,
+      message: error?.message || String(error)
+    });
+    const messages = {
+      400: "OpenAI rejected the request (bad image or unsupported model setting). Try a clearer, smaller screenshot; if it repeats, check OPENAI_MODEL in Render > Environment.",
+      401: "AI key was rejected by OpenAI (invalid or revoked key). Replace OPENAI_API_KEY in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat.",
+      403: "AI key was accepted but this key/project cannot use the configured model. Check the OpenAI project model access and billing, or change OPENAI_MODEL in Render > Environment.",
+      404: `Configured AI model "${MODEL}" was not found for this key/project. Change OPENAI_MODEL in Render > Environment to a vision model your OpenAI project can use, then redeploy.`,
+      408: "AI request timed out. Try again with a smaller screenshot.",
+      429: "OpenAI quota/rate limit hit — usually no credit/billing on the OpenAI account, or too many requests. Check OpenAI billing and usage limits, then try again."
+    };
+    const isTimeout = error?.name === "APIConnectionTimeoutError";
+    const status = messages[error?.status] || isTimeout ? 502 : 500;
     return res.status(status).json({
-      error: error?.status === 401
-        ? "AI key was rejected by OpenAI (invalid or revoked key). Replace OPENAI_API_KEY in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat."
-        : error?.status === 403
-          ? "AI key was accepted but this key/project cannot use the configured model. Check the OpenAI project model access and billing, or change OPENAI_MODEL in Render > Environment."
-          : "Analysis failed. Check server logs, internet connection and AI service availability."
+      error: messages[error?.status]
+        || (isTimeout ? messages[408] : "Analysis failed. Check server logs, internet connection and AI service availability.")
     });
   }
 });
