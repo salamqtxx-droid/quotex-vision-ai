@@ -10,10 +10,18 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # auto = Gemini first when GEMINI_API_KEY is set, otherwise OpenAI.
+      - key: AI_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-flash-latest
       - key: OPENAI_MODEL
         value: gpt-4.1-mini
       - key: MAX_REQUESTS_PER_MINUTE
         value: "12"
-      # Set this in the Render dashboard only. Never commit a real key.
+      # Set these in the Render dashboard only. Never commit a real key.
+      # Free Gemini key: Google AI Studio > Get API key.
+      - key: GEMINI_API_KEY
+        sync: false
       - key: OPENAI_API_KEY
         sync: false

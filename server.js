@@ -10,12 +10,66 @@ import { fileURLToPath } from "node:url";
 const app = express();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-const MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
 const MAX_IMAGE_CHARS = 6_000_000;
 
 const openai = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 45_000, maxRetries: 1 })
   : null;
+
+// AI_PROVIDER: auto (default, Gemini first when its key is set), gemini, openai.
+const requestedProvider = (process.env.AI_PROVIDER || "auto").toLowerCase();
+const provider = requestedProvider === "gemini" ? "gemini"
+  : requestedProvider === "openai" ? "openai"
+  : GEMINI_API_KEY ? "gemini" : "openai";
+const MODEL = provider === "gemini" ? GEMINI_MODEL : OPENAI_MODEL;
+const visionReady = provider === "gemini" ? Boolean(GEMINI_API_KEY) : Boolean(openai);
+
+async function analyzeWithGemini(prompt, imageDataUrl) {
+  const match = imageDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/i);
+  if (!match) throw Object.assign(new Error("Invalid image data"), { status: 400 });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
+        body: JSON.stringify({
+          contents: [{
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: match[1].toLowerCase(), data: match[2] } }
+            ]
+          }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+        })
+      }
+    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message = payload?.error?.message || `Gemini request failed (${response.status})`;
+      throw Object.assign(new Error(message), {
+        status: response.status,
+        code: payload?.error?.status || null
+      });
+    }
+    const parts = payload?.candidates?.[0]?.content?.parts || [];
+    return parts.map(part => part.text || "").join("");
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw Object.assign(new Error("Gemini request timed out"), { name: "APIConnectionTimeoutError" });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 app.disable("x-powered-by");
 // Render sits behind a proxy; without this express-rate-limit rejects
@@ -56,7 +110,8 @@ app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
   res.json({
     ok: true,
-    visionReady: Boolean(openai),
+    visionReady,
+    provider,
     model: MODEL,
     maxImageBytes: 4_500_000,
     service: "Quotex Vision AI"
@@ -66,8 +121,8 @@ app.get("/api/health", (_req, res) => {
 app.post("/api/analyze", async (req, res) => {
   res.set("Cache-Control", "no-store");
   try {
-    if (!openai) {
-      return res.status(503).json({ error: "AI service is not configured. Add OPENAI_API_KEY to the server .env file." });
+    if (!visionReady) {
+      return res.status(503).json({ error: "AI service is not configured. Add GEMINI_API_KEY (free from Google AI Studio) or OPENAI_API_KEY in Render > Environment." });
     }
 
     const { image, timeframe, asset } = req.body ?? {};
@@ -106,18 +161,22 @@ Return one JSON object only, with exactly these fields:
 }
 Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. Never claim guaranteed profits or tell the user to invest a particular amount.`;
 
-    const result = await openai.responses.create({
-      model: MODEL,
-      input: [{
-        role: "user",
-        content: [
-          { type: "input_text", text: prompt },
-          { type: "input_image", image_url: image, detail: "high" }
-        ]
-      }]
-    });
-
-    const textOutput = result.output_text || "";
+    let textOutput = "";
+    if (provider === "gemini") {
+      textOutput = await analyzeWithGemini(prompt, image);
+    } else {
+      const result = await openai.responses.create({
+        model: OPENAI_MODEL,
+        input: [{
+          role: "user",
+          content: [
+            { type: "input_text", text: prompt },
+            { type: "input_image", image_url: image, detail: "high" }
+          ]
+        }]
+      });
+      textOutput = result.output_text || "";
+    }
     const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return res.status(502).json({ error: "The AI response could not be read. Capture the chart again." });
 
@@ -137,13 +196,14 @@ Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. N
       message: error?.message || String(error)
     });
     const messages = {
-      400: "OpenAI rejected the request (bad image or unsupported model setting). Try a clearer, smaller screenshot; if it repeats, check OPENAI_MODEL in Render > Environment.",
-      401: "AI key was rejected by OpenAI (invalid or revoked key). Replace OPENAI_API_KEY in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat.",
-      403: "AI key was accepted but this key/project cannot use the configured model. Check the OpenAI project model access and billing, or change OPENAI_MODEL in Render > Environment.",
-      404: `Configured AI model "${MODEL}" was not found for this key/project. Change OPENAI_MODEL in Render > Environment to a vision model your OpenAI project can use, then redeploy.`,
+      400: `AI provider (${provider}) rejected the request (bad image, invalid key, or unsupported model setting). Try a clearer, smaller screenshot; if it repeats, check the API key and model in Render > Environment.`,
+      401: `AI key was rejected by ${provider} (invalid or revoked key). Replace ${provider === "gemini" ? "GEMINI_API_KEY" : "OPENAI_API_KEY"} in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat.`,
+      403: `AI key was rejected or this key/project cannot use the configured ${provider} model. Check the key, project model access and billing/quota, or change the model in Render > Environment.`,
+      404: `Configured AI model "${MODEL}" was not found for this key/project. Change the model in Render > Environment to a vision model your project can use, then redeploy.`,
       408: "AI request timed out. Try again with a smaller screenshot.",
-      429: "OpenAI quota/rate limit hit — usually no credit/billing on the OpenAI account, or too many requests. Check OpenAI billing and usage limits, then try again."
+      429: provider === "gemini" ? "Gemini free quota/rate limit hit. Wait a minute or until the daily free limit resets, or use another Gemini key/project." : "OpenAI quota/rate limit hit — usually no credit/billing on the OpenAI account, or too many requests. Check OpenAI billing and usage limits, then try again."
     };
+    if (/api key not valid|invalid api key/i.test(error?.message || "")) error.status = 401;
     const isTimeout = error?.name === "APIConnectionTimeoutError";
     const status = messages[error?.status] || isTimeout ? 502 : 500;
     return res.status(status).json({
@@ -164,5 +224,6 @@ app.use((error, _req, res, _next) => {
 
 app.listen(PORT, () => {
   console.log(`Quotex Vision AI listening on http://localhost:${PORT}`);
-  if (!openai) console.warn("AI is disabled: configure OPENAI_API_KEY in .env");
+  console.log(`AI provider: ${provider}, model: ${MODEL}, ready: ${visionReady}`);
+  if (!visionReady) console.warn("AI is disabled: configure GEMINI_API_KEY or OPENAI_API_KEY");
 });
