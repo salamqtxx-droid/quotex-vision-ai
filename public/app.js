@@ -4,6 +4,10 @@ const state = {
   timerId: null, countdownId: null, signals: [], speechQueue: [], speaking: false
 };
 
+// Android/iOS phone browsers do not expose getDisplayMedia(), so screen
+// sharing only works on desktop Chromium. Phones must upload screenshots.
+const screenShareSupported = Boolean(navigator.mediaDevices?.getDisplayMedia);
+
 const STORAGE_KEY = "qv-ai-signal-journal-v2";
 const MAX_HISTORY = 50;
 
@@ -47,8 +51,21 @@ async function checkHealth() {
   }
 }
 
+function applyScreenShareSupport() {
+  if (screenShareSupported) return;
+  $("shareBtn").disabled = true;
+  $("shareBtn").innerHTML = "<span>▣</span> Screen share not supported on this phone";
+  $("stopBtn").disabled = true;
+  $("shareBadge").textContent = "USE SCREENSHOT UPLOAD";
+  $("captureMeta").textContent = "Phone browser e screen share nai — chart er screenshot upload koro, tarpor Analyze chap daw";
+  $("autoToggle").checked = false;
+  $("autoToggle").disabled = true;
+  $("scheduleTitle").textContent = "Automatic analysis is off";
+  $("scheduleHint").textContent = "Auto mode needs desktop screen sharing. On phone, upload a fresh screenshot for each manual analysis.";
+}
+
 function setSharingUI(active) {
-  $("shareBtn").disabled = active;
+  $("shareBtn").disabled = active || !screenShareSupported;
   $("stopBtn").disabled = !active;
   $("shareBadge").textContent = active ? "SCREEN CONNECTED" : "NOT CONNECTED";
   $("shareBadge").style.color = active ? "var(--green)" : "";
@@ -58,8 +75,8 @@ function setSharingUI(active) {
   updateScheduleLabels();
 }
 async function startShare() {
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    toast("Screen capture is not available here. Try desktop Chrome or upload a screenshot."); return;
+  if (!screenShareSupported) {
+    toast("Phone browser e screen share hoy na vai. Chart er screenshot upload koro, na hole desktop Chrome use koro."); return;
   }
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -267,6 +284,7 @@ function speak(text, lang) {
 }
 
 function updateScheduleLabels() {
+  if (!screenShareSupported) { applyScreenShareSupport(); return; }
   const enabled = $("autoToggle").checked;
   const sharing = Boolean(state.stream);
   $("scheduleTitle").textContent = !enabled ? "Automatic analysis is off"
@@ -305,6 +323,7 @@ window.addEventListener("beforeunload", () => {
 });
 
 loadJournal();
+applyScreenShareSupport();
 checkHealth();
 startScheduler();
 updateScheduleLabels();
