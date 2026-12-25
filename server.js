@@ -172,7 +172,31 @@ async function analyzeWithCloudflare(prompt, imageDataUrl, fast = false) {
     } catch (error) {
       lastError = error;
       console.warn(`Cloudflare model ${model} failed:`, error?.status || error?.name, error?.message);
-      if ([400, 401, 403].includes(error?.status)) throw error;
+      // Meta Llama models need a one-time "agree" prompt per account.
+      if (error?.status === 403 && /Model Agreement/i.test(error?.message || "")) {
+        try {
+          await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/${model}`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${CLOUDFLARE_API_TOKEN}`
+              },
+              body: JSON.stringify({ prompt: "agree" })
+            }
+          );
+          console.log(`Cloudflare model agreement accepted for ${model}, retrying`);
+          const text = await cloudflareRequest(model, prompt, imageDataUrl, fast);
+          if (text) return text;
+        } catch (retryError) {
+          lastError = retryError;
+          console.warn(`Cloudflare agreement retry failed for ${model}:`,
+            retryError?.status || retryError?.name, retryError?.message);
+        }
+        continue;
+      }
+      if ([400, 401].includes(error?.status)) throw error;
     }
   }
   throw lastError;
