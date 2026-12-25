@@ -129,11 +129,13 @@ Rules: if data_quality is low, signal MUST be WAIT and confidence MUST be LOW. N
     return res.json(data);
   } catch (error) {
     console.error("Analysis request failed:", error?.message || error);
-    const status = error?.status === 401 ? 502 : 500;
+    const status = error?.status === 401 || error?.status === 403 ? 502 : 500;
     return res.status(status).json({
       error: error?.status === 401
-        ? "The server AI key was rejected. Check OPENAI_API_KEY."
-        : "Analysis failed. Check server logs, internet connection and AI service availability."
+        ? "AI key was rejected by OpenAI (invalid or revoked key). Replace OPENAI_API_KEY in Render > Environment with a valid new key, then redeploy. Do not put the key in GitHub or chat."
+        : error?.status === 403
+          ? "AI key was accepted but this key/project cannot use the configured model. Check the OpenAI project model access and billing, or change OPENAI_MODEL in Render > Environment."
+          : "Analysis failed. Check server logs, internet connection and AI service availability."
     });
   }
 });
