@@ -418,6 +418,18 @@ function requireAppToken(req, res, next) {
 }
 app.use(["/api/analyze", "/api/result"], requireAppToken);
 
+app.get("/api/config", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({
+    ok: true,
+    leadSeconds: Number(process.env.APP_LEAD_SECONDS || 15),
+    minScore: Number(process.env.APP_MIN_SCORE || 65),
+    timeframeSeconds: Number(process.env.APP_TIMEFRAME_SECONDS || 60),
+    notice: process.env.APP_NOTICE || "",
+    version: process.env.APP_VERSION_LABEL || "5.8"
+  });
+});
+
 app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
   res.json({ ok: true, visionReady, service: "Quotex Vision AI" });
