@@ -324,8 +324,8 @@ async function askEnsemble(prompt, image, fast = false) {
   if (!results.length) throw settled[0].reason || new Error("All AI providers failed");
   if (results.length === 1) return JSON.stringify(results[0].data);
 
-  const avg = key => Math.round(results.reduce((sum, r) => sum + (Number(r.data[key]) || 0), 0) / results.length);
-  const bullish = avg("bullish_score"), bearish = avg("bearish_score");
+  const avg = (list, key) => Math.round(list.reduce((sum, r) => sum + (Number(r.data[key]) || 0), 0) / list.length);
+  let bullish = avg(results, "bullish_score"), bearish = avg(results, "bearish_score");
   const signals = results.map(r => r.data.signal);
   const calls = signals.filter(x => x === "CALL").length;
   const puts = signals.filter(x => x === "PUT").length;
@@ -334,6 +334,14 @@ async function askEnsemble(prompt, image, fast = false) {
     : puts >= 2 && puts > calls ? "PUT" : null;
   const agree = Boolean(majority);
   const conflict = calls > 0 && puts > 0 && !majority;
+  // Majority rule (Salam): if 2 of 3 agree, take that signal. The winning
+  // side's score comes from the agreeing members only, so a dissenting
+  // member cannot dilute it below the minimum and force WAIT.
+  if (majority) {
+    const winners = results.filter(r => r.data.signal === majority);
+    if (majority === "CALL") bullish = Math.max(bullish, avg(winners, "bullish_score"));
+    else bearish = Math.max(bearish, avg(winners, "bearish_score"));
+  }
   const primary = results[0].data;
   const merged = {
     ...primary,
