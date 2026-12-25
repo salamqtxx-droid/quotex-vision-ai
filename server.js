@@ -109,7 +109,7 @@ async function analyzeWithGemini(prompt, imageDataUrl, fast = false) {
 
 async function cloudflareRequest(model, prompt, imageDataUrl, fast = false) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), fast ? 20_000 : 45_000);
+  const timer = setTimeout(() => controller.abort(), fast ? 15_000 : 45_000);
   try {
     const response = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/${model}`,
@@ -281,7 +281,16 @@ async function askEnsemble(prompt, image, fast = false) {
   if (zaiReady) {
     jobs.push({ name: "zai", run: () => analyzeWithZai(prompt, image, fast) });
   }
-  const settled = await Promise.allSettled(jobs.map(job => job.run()));
+  // Hard deadline: a slow member must not delay the signal. Members that
+  // miss the deadline are dropped; the rest still vote.
+  const deadlineMs = fast ? 24_000 : 45_000;
+  const withDeadline = job => Promise.race([
+    job.run(),
+    new Promise((_, reject) => setTimeout(
+      () => reject(Object.assign(new Error(`${job.name} missed ensemble deadline`), { name: "EnsembleTimeout" })),
+      deadlineMs))
+  ]);
+  const settled = await Promise.allSettled(jobs.map(withDeadline));
   const results = [];
   settled.forEach((outcome, i) => {
     if (outcome.status === "fulfilled") {
