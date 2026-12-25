@@ -1,7 +1,8 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   stream: null, uploadedDataUrl: null, busy: false, lastBoundary: null,
-  verifying: false, shotAt: null, resultFor: null, timerId: null, countdownId: null, signals: [], speechQueue: [], speaking: false
+  verifying: false, shotAt: null, resultFor: null, timerId: null, countdownId: null, signals: [], speechQueue: [], speaking: false,
+  lastDurationMs: 12000 // measured AI round-trip; scheduler starts this early so the signal lands before the candle
 };
 
 // Android/iOS phone browsers do not expose getDisplayMedia(), so screen
@@ -109,11 +110,11 @@ function canvasToDataUrl(source) {
   const width = source.videoWidth || source.naturalWidth;
   const height = source.videoHeight || source.naturalHeight;
   if (!width || !height) throw new Error("Chart image is not ready yet.");
-  const scale = Math.min(1, 1500 / width, 1500 / height);
+  const scale = Math.min(1, 1200 / width, 1200 / height);
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
   context.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.82);
+  return canvas.toDataURL("image/jpeg", 0.78);
 }
 async function loadScreenshot(file) {
   if (state.busy) { toast("Aager analysis sesh hok, tarpor upload koro."); $("uploadInput").value = ""; return; }
@@ -129,7 +130,7 @@ async function loadScreenshot(file) {
     state.uploadedDataUrl = canvasToDataUrl(image);
     state.shotAt = Math.min(Date.now(), file.lastModified || Date.now());
     $("previewPlaceholder").hidden = false;
-    $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Auto analysis starting · upload a fresh screenshot for each check.</small>";
+    $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Auto analysis starting · signal candle shurur 10 sec age pete screenshot ta candle close er 25-30 sec age upload koro.</small>";
     $("screenVideo").classList.remove("active");
     $("captureMeta").textContent = `Screenshot ready · ${(file.size / 1024).toFixed(0)} KB · auto analyzing`;
     toast("Screenshot ready. Auto analysis starting…");
@@ -155,18 +156,23 @@ async function analyze({ automatic = false } = {}) {
     const image = captureFrame();
     const capturedAt = state.stream ? Date.now() : state.shotAt;
     const timeframe = Number($("timeframeSelect").value);
+    const startedAt = Date.now();
     const response = await fetch("/api/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         image,
         minScore: Number($("minScoreSelect").value),
+        fast: true,
         asset: $("assetInput").value.trim().slice(0, 40) || "Auto-detect from screenshot",
         timeframe: $("timeframeSelect").selectedOptions[0].text
       })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Analysis failed (${response.status})`);
+    // Remember how long the AI actually took so auto mode can start earlier.
+    const tookMs = Date.now() - startedAt;
+    state.lastDurationMs = Math.round(state.lastDurationMs * 0.5 + tookMs * 0.5);
     displaySignal(data, automatic, capturedAt, timeframe);
   } catch (error) {
     toast(error.message || "Analysis failed. Please retry.");
@@ -221,6 +227,9 @@ function displaySignal(data, automatic, capturedAt, selectedTimeframe) {
   if (late) {
     $("signalSummary").textContent = "LATE SIGNAL: candle already shuru hoye geche. Entry nio na (win rate e count hobe na).";
     toast("Late signal. Ei candle e entry nio na.");
+  } else if (normalized.signal !== "WAIT") {
+    const secsLeft = Math.max(0, Math.round((openAt - Date.now()) / 1000));
+    $("signalSummary").textContent += ` Next candle shuru hote ${secsLeft}s baki.`;
   }
   const entry = {
     openAt, closeAt: openAt + tfMs, tfMs, late, result: null,
@@ -456,7 +465,7 @@ function updateScheduleLabels() {
   $("scheduleTitle").textContent = !enabled ? "Automatic analysis is off"
     : sharing ? "Automatic analysis is armed" : "Waiting for screen sharing";
   $("scheduleHint").textContent = sharing
-    ? "A fresh frame is captured before the estimated candle boundary."
+    ? "Analysis starts early so the signal arrives before the next candle opens."
     : "Auto mode requires an active screen share. Uploaded screenshots are manual-only.";
 }
 function schedulerTick() {
@@ -469,7 +478,10 @@ function schedulerTick() {
   verifyPending();
   if (!$("autoToggle").checked || !state.stream || state.busy) return;
   const boundary = Math.floor(now / (timeframe * 1000)) + 1;
-  const targetMs = boundary * timeframe * 1000 - lead * 1000;
+  // Start early enough that the RESULT arrives `lead` seconds before the
+  // next candle opens: lead + measured AI time + 3s safety margin.
+  const bufferMs = Math.min(state.lastDurationMs + 3000, Math.max(5000, timeframe * 1000 - lead * 1000 - 5000));
+  const targetMs = boundary * timeframe * 1000 - lead * 1000 - bufferMs;
   if (now >= targetMs && now < targetMs + 1500 && state.lastBoundary !== boundary) {
     state.lastBoundary = boundary;
     analyze({ automatic: true });
