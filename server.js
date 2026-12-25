@@ -343,16 +343,20 @@ async function askEnsemble(prompt, image, fast = false) {
     else bearish = Math.max(bearish, avg(winners, "bearish_score"));
   }
   const primary = results[0].data;
+  const noChartVotes = results.filter(r => r.data.chart_visible === false).length;
+  const chartVisible = noChartVotes * 2 <= results.length;
   const merged = {
     ...primary,
+    chart_visible: chartVisible,
     bullish_score: bullish,
     bearish_score: bearish,
     // Both must not fight: CALL vs PUT disagreement means no trade.
-    signal: majority || (conflict ? "WAIT"
+    signal: !chartVisible ? "WAIT" : majority || (conflict ? "WAIT"
       : bullish > bearish ? "CALL" : bearish > bullish ? "PUT" : "WAIT"),
     confidence: agree ? "HIGH" : conflict ? "LOW" : "MEDIUM",
     data_quality: results.some(r => r.data.data_quality === "low") && !agree ? "low" : primary.data_quality,
-    reason: results.map(r => `${r.name}: ${r.data.reason || ""}`).join(" | ").slice(0, 700),
+    reason: !chartVisible ? "Ami chart dekhte pacchi na. Quotex chart kholo."
+      : results.map(r => `${r.name}: ${r.data.reason || ""}`).join(" | ").slice(0, 700),
     caution: conflict
       ? "AI ra ulta signal diche, tai WAIT. " + (primary.caution || "")
       : (primary.caution || "Visual analysis can be wrong.")
@@ -483,6 +487,7 @@ ENTRY RULES (strict, from the user):
 - Safety margin required: CALL only if opening price still has room above (not already pushed into resistance/top); PUT only if room below (not already pushed into support/bottom). If price already moved strongly in the signal direction before opening, margin is gone -> WAIT.
 - Mid-candle entry increases loss chance; when in doubt, WAIT for the next candle opening.
 SCORING: when a checklist strategy or named pattern clearly matches AND trend/level agree, score that side 75-90. Pattern alone without trend/level agreement: 65-74. No pattern and mixed candles: both sides below 65 and WAIT. Do not default to WAIT when a clear pattern + trend alignment is visible.
+FIRST CHECK — is a trading candlestick/line chart actually visible in this image? If the screen shows anything else (home screen, another app, chat, settings, browser page, video, blank screen, or no readable candles), set "chart_visible": false, signal WAIT, both scores 0, data_quality "low", reason exactly "Ami chart dekhte pacchi na. Quotex chart kholo." Do not invent a signal from a non-chart screen. Only when a real price chart with readable candles is visible set "chart_visible": true and continue the analysis.
 If the chart is unclear, cropped, too small, obscured, or the candle sequence cannot be read, choose WAIT and set data_quality to "low".
 Scores are subjective visual-evidence scores, NOT calibrated probabilities, win rates, or likelihood guarantees.
 Avoid overconfidence. A CALL/PUT is only a tentative directional assessment. When one side is clearly stronger, say so; use WAIT when the two sides are close or the chart is unreadable.
@@ -491,6 +496,7 @@ User-selected timeframe: ${timeframe} (also return the timeframe visibly shown i
 
 Return one JSON object only, with exactly these fields:
 {
+  "chart_visible": true | false,
   "signal": "CALL" | "PUT" | "WAIT",
   "bullish_score": integer 0-100,
   "bearish_score": integer 0-100,
