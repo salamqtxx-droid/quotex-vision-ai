@@ -205,6 +205,54 @@ async function askModel(prompt, image, fast = false) {
   }
 }
 
+
+// Ensemble: Gemini + Cloudflare analyze the same chart in parallel and the
+// scores are averaged. Agreement = stronger signal, disagreement = WAIT.
+async function askEnsemble(prompt, image, fast = false) {
+  const jobs = [{ name: provider, run: () => askPrimary(prompt, image, fast) }];
+  if (provider !== "cloudflare" && cloudflareReady) {
+    jobs.push({ name: "cloudflare", run: () => analyzeWithCloudflare(prompt, image, fast) });
+  }
+  const settled = await Promise.allSettled(jobs.map(job => job.run()));
+  const results = [];
+  settled.forEach((outcome, i) => {
+    if (outcome.status === "fulfilled") {
+      const match = String(outcome.value).match(/\{[\s\S]*\}/);
+      if (match) {
+        try { results.push({ name: jobs[i].name, data: JSON.parse(match[0]) }); } catch {}
+      }
+    } else {
+      console.warn(`Ensemble member ${jobs[i].name} failed:`,
+        outcome.reason?.status || outcome.reason?.name, outcome.reason?.message);
+    }
+  });
+  if (!results.length) throw settled[0].reason || new Error("All AI providers failed");
+  if (results.length === 1) return JSON.stringify(results[0].data);
+
+  const avg = key => Math.round(results.reduce((sum, r) => sum + (Number(r.data[key]) || 0), 0) / results.length);
+  const bullish = avg("bullish_score"), bearish = avg("bearish_score");
+  const signals = results.map(r => r.data.signal);
+  const agree = signals[0] === signals[1] && signals[0] !== "WAIT";
+  const conflict = signals.includes("CALL") && signals.includes("PUT");
+  const primary = results[0].data;
+  const merged = {
+    ...primary,
+    bullish_score: bullish,
+    bearish_score: bearish,
+    // Both must not fight: CALL vs PUT disagreement means no trade.
+    signal: conflict ? "WAIT" : agree ? signals[0]
+      : bullish > bearish ? "CALL" : bearish > bullish ? "PUT" : "WAIT",
+    confidence: agree ? "HIGH" : conflict ? "LOW" : "MEDIUM",
+    data_quality: results.some(r => r.data.data_quality === "low") && !agree ? "low" : primary.data_quality,
+    reason: results.map(r => `${r.name}: ${r.data.reason || ""}`).join(" | ").slice(0, 400),
+    caution: conflict
+      ? "Gemini ar Cloudflare ulta signal diche, tai WAIT. " + (primary.caution || "")
+      : (primary.caution || "Visual analysis can be wrong.")
+  };
+  console.log(`Ensemble: ${results.map(r => `${r.name}=${r.data.signal}(${r.data.bullish_score}/${r.data.bearish_score})`).join(" ")} -> ${merged.signal}(${bullish}/${bearish})`);
+  return JSON.stringify(merged);
+}
+
 app.disable("x-powered-by");
 // Render sits behind a proxy; without this express-rate-limit rejects
 // requests carrying X-Forwarded-For in production.
@@ -325,7 +373,7 @@ Return one JSON object only, with exactly these fields:
 }
 Rules: use CALL only if bullish_score is ${minScore} or more, PUT only if bearish_score is ${minScore} or more, otherwise WAIT. Score honestly; do not inflate to reach that number. If data_quality is low, signal MUST be WAIT and confidence MUST be LOW. Never claim guaranteed profits or tell the user to invest a particular amount.`;
 
-    const textOutput = await askModel(prompt, image, req.body?.fast === true);
+    const textOutput = await askEnsemble(prompt, image, req.body?.fast === true);
     const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return res.status(502).json({ error: "The AI response could not be read. Capture the chart again." });
 
