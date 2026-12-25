@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#08111f">
+  <meta name="description" content="A visual chart analysis assistant with screen sharing and bilingual voice announcements.">
+  <title>Quotex Vision AI Pro</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Quotex Vision AI home">
+        <span class="brand-logo">QV</span>
+        <span><strong>QUOTEX VISION <i>AI</i></strong><small>VISUAL MARKET ASSISTANT</small></span>
+      </a>
+      <div class="top-status"><span class="status-dot" id="healthDot"></span><span id="healthText">Checking service…</span></div>
+    </header>
+
+    <section class="intro">
+      <div class="intro-copy">
+        <div class="eyebrow"><span class="eyebrow-line"></span> SCREEN-BASED CHART ANALYSIS</div>
+        <h1>Read the chart.<br><span>Think before the candle.</span></h1>
+        <p>Share a visible trading chart for a cautious visual assessment of the next candle. No trade execution. No guaranteed outcomes.</p>
+        <div class="intro-tags"><span>● Mobile + Desktop</span><span>● বাংলা + English voice</span><span>● CALL / PUT / WAIT</span></div>
+      </div>
+      <div class="orb" aria-hidden="true"><div class="orb-core">QV</div><span class="orb-ring ring-one"></span><span class="orb-ring ring-two"></span></div>
+    </section>
+
+    <div class="layout">
+      <div class="main-column">
+        <section class="panel">
+          <div class="panel-heading"><div><span class="step">01 / INPUT</span><h2>Connect your chart</h2></div><span class="tag" id="shareBadge">NOT CONNECTED</span></div>
+          <div class="action-row">
+            <button class="button button-primary" id="shareBtn"><span>▣</span> Share screen</button>
+            <button class="button button-muted" id="stopBtn" disabled>Stop</button>
+            <label class="button button-outline upload-button">Upload screenshot<input id="uploadInput" type="file" accept="image/jpeg,image/png,image/webp" hidden></label>
+          </div>
+          <div class="preview-wrap" id="previewWrap">
+            <div class="preview-placeholder" id="previewPlaceholder"><span class="preview-icon">▧</span><b>Your chart preview appears here</b><small>Share the Quotex tab or upload a screenshot to begin.</small></div>
+            <video id="screenVideo" autoplay muted playsinline aria-label="Shared screen preview"></video>
+          </div>
+          <div class="input-meta"><span id="captureMeta">Waiting for chart input</span><span>Private to this session</span></div>
+          <p class="helper">Select the browser tab showing the chart. Keep the latest candles large and unobstructed. Some Android browsers do not support screen capture; screenshot upload remains available for manual analysis.</p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading"><div><span class="step">02 / CONFIGURATION</span><h2>Analysis settings</h2></div><span class="tag">USER CONTROLLED</span></div>
+          <div class="field-grid">
+            <label class="field">Asset / pair<input id="assetInput" value="EUR/USD" maxlength="40" autocomplete="off"></label>
+            <label class="field">Candle timeframe<select id="timeframeSelect"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="30">30 seconds</option><option value="15">15 seconds</option><option value="5">5 seconds</option></select></label>
+            <label class="field">Analyze before close<select id="leadSelect"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="3">3 seconds</option></select></label>
+            <label class="field">Announcement language<select id="languageSelect"><option value="both">English + বাংলা</option><option value="en">English only</option><option value="bn">শুধু বাংলা</option></select></label>
+          </div>
+          <div class="preferences">
+            <label class="check"><input type="checkbox" id="voiceToggle" checked><span class="check-ui"></span><span><b>Voice announcements</b><small>Speak each new result</small></span></label>
+            <label class="check"><input type="checkbox" id="autoToggle" checked><span class="check-ui"></span><span><b>Automatic analysis</b><small>Screen-share mode only</small></span></label>
+          </div>
+          <div class="schedule-row"><div><b id="scheduleTitle">Auto-analysis is ready</b><small id="scheduleHint">Starts when screen sharing is active.</small></div><div class="countdown" id="countdown">—</div></div>
+          <button class="button button-secondary button-wide" id="analyzeBtn">Analyze chart now <span>↗</span></button>
+          <p class="helper">Automatic analysis uses your device clock and the selected timeframe as an approximation. It is not synchronized with Quotex server time. Uploaded screenshots are manual-only to prevent repeated analysis of stale images.</p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading"><div><span class="step">03 / VISUAL ASSESSMENT</span><h2>Next candle signal</h2></div><span class="tag" id="signalTimestamp">NO RESULT</span></div>
+          <div class="signal-card wait" id="signalCard">
+            <div class="signal-icon" id="signalIcon">◌</div>
+            <div><div class="signal-label">AI VISUAL ASSESSMENT</div><div class="signal-value" id="signalValue">WAIT</div><p id="signalSummary">Connect a chart and start your first analysis.</p></div>
+            <div class="signal-side" id="signalSide">AWAITING<br>INPUT</div>
+          </div>
+          <div class="score-grid">
+            <div class="score-box"><div class="score-head"><span>BULLISH EVIDENCE</span><b id="bullScore">—</b></div><div class="meter"><i id="bullMeter"></i></div></div>
+            <div class="score-box"><div class="score-head"><span>BEARISH EVIDENCE</span><b id="bearScore">—</b></div><div class="meter bearish"><i id="bearMeter"></i></div></div>
+          </div>
+          <div class="metric-grid">
+            <div><small>CONFIDENCE</small><b id="confidenceValue">—</b></div>
+            <div><small>IMAGE QUALITY</small><b id="qualityValue">—</b></div>
+            <div><small>DETECTED ASSET</small><b id="detectedAsset">—</b></div>
+            <div><small>DETECTED TIMEFRAME</small><b id="detectedTimeframe">—</b></div>
+          </div>
+          <div class="explanation"><div><small>WHY THIS SIGNAL?</small><p id="reasonText">No chart has been analyzed yet.</p></div><div><small>LIMITATION</small><p id="cautionText">All visual assessments can be wrong. A WAIT result is valid.</p></div></div>
+        </section>
+      </div>
+
+      <aside class="side-column">
+        <section class="panel side-panel">
+          <div class="panel-heading"><div><span class="step">04 / TRACKING</span><h2>Signal journal</h2></div><button class="link-button" id="clearHistoryBtn">Clear</button></div>
+          <div class="journal-summary"><div><small>RECORDED SIGNALS</small><b id="recordCount">0</b></div><div><small>MANUALLY VERIFIED</small><b id="verifiedCount">0</b></div></div>
+          <div id="historyList" class="history-list"><div class="empty-state">Your analyzed signals will appear here.</div></div>
+          <p class="helper">After the candle closes, you can manually record what happened. Accuracy is calculated only from manually verified outcomes, not assumed by the AI.</p>
+        </section>
+        <section class="panel side-panel safety-panel">
+          <div class="safety-title"><span>ⓘ</span><b>Use responsibly</b></div>
+          <p>This tool reads screenshots, not Quotex's internal feed. It cannot know future prices, guarantee a candle direction, or execute trades.</p>
+          <ul><li>Try in a demo environment first.</li><li>WAIT is preferable when the chart is unclear.</li><li>Scores are visual evidence ratings, not win probabilities.</li></ul>
+        </section>
+      </aside>
+    </div>
+    <footer><b>QUOTEX VISION AI PRO</b><span>Independent visual analysis prototype · Not affiliated with Quotex</span></footer>
+  </div>
+
+  <dialog id="outcomeDialog" class="dialog">
+    <form method="dialog" class="dialog-card">
+      <div class="panel-heading"><div><span class="step">VERIFY RESULT</span><h2>What did the candle do?</h2></div><button class="icon-button" value="cancel" aria-label="Close">×</button></div>
+      <p class="helper">Record the observed candle direction for your own journal. This does not change the original AI signal.</p>
+      <input type="hidden" id="outcomeSignalId">
+      <div class="outcome-actions"><button class="button button-primary" type="button" data-outcome="UP">↑ Closed UP</button><button class="button button-danger" type="button" data-outcome="DOWN">↓ Closed DOWN</button><button class="button button-muted" type="button" data-outcome="UNCLEAR">Unclear</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

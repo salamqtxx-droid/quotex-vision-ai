@@ -1,1 +1,310 @@
+const $ = (id) => document.getElementById(id);
+const state = {
+  stream: null, uploadedDataUrl: null, busy: false, lastBoundary: null,
+  timerId: null, countdownId: null, signals: [], speechQueue: [], speaking: false
+};
 
+const STORAGE_KEY = "qv-ai-signal-journal-v2";
+const MAX_HISTORY = 50;
+
+function toast(message) {
+  const node = $("toast");
+  node.textContent = message;
+  node.classList.add("show");
+  clearTimeout(toast.timeout);
+  toast.timeout = setTimeout(() => node.classList.remove("show"), 3500);
+}
+function safeText(value, fallback = "—") {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char]);
+}
+function loadJournal() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    state.signals = Array.isArray(stored) ? stored.slice(0, MAX_HISTORY) : [];
+  } catch { state.signals = []; }
+  renderJournal();
+}
+function persistJournal() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.signals)); }
+  catch { toast("Browser storage is full; recent journal may not persist."); }
+}
+async function checkHealth() {
+  try {
+    const response = await fetch("/api/health", { cache: "no-store" });
+    if (!response.ok) throw new Error("Server unavailable");
+    const data = await response.json();
+    $("healthText").textContent = data.visionReady ? `AI SERVICE READY · ${data.model}` : "AI KEY NOT CONFIGURED";
+    $("healthDot").style.background = data.visionReady ? "var(--green)" : "var(--red)";
+    $("healthDot").style.color = data.visionReady ? "var(--green)" : "var(--red)";
+  } catch {
+    $("healthText").textContent = "SERVER CONNECTION ERROR";
+    $("healthDot").style.background = "var(--red)";
+  }
+}
+
+function setSharingUI(active) {
+  $("shareBtn").disabled = active;
+  $("stopBtn").disabled = !active;
+  $("shareBadge").textContent = active ? "SCREEN CONNECTED" : "NOT CONNECTED";
+  $("shareBadge").style.color = active ? "var(--green)" : "";
+  $("screenVideo").classList.toggle("active", active);
+  $("previewPlaceholder").hidden = active;
+  $("captureMeta").textContent = active ? "Live screen source connected · frames captured on demand" : "Waiting for chart input";
+  updateScheduleLabels();
+}
+async function startShare() {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    toast("Screen capture is not available here. Try desktop Chrome or upload a screenshot."); return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 5, max: 10 } }, audio: false
+    });
+    state.stream = stream;
+    $("screenVideo").srcObject = stream;
+    await $("screenVideo").play().catch(() => {});
+    state.uploadedDataUrl = null;
+    stream.getVideoTracks()[0].addEventListener("ended", stopShare, { once: true });
+    setSharingUI(true);
+    toast("Screen sharing started. Keep the chart visible.");
+  } catch (error) {
+    if (error?.name !== "NotAllowedError") toast(`Could not start screen share: ${error.message || "browser restriction"}`);
+  }
+}
+function stopShare() {
+  if (state.stream) state.stream.getTracks().forEach(track => track.stop());
+  state.stream = null;
+  $("screenVideo").srcObject = null;
+  setSharingUI(false);
+  updateScheduleLabels();
+}
+$("shareBtn").addEventListener("click", startShare);
+$("stopBtn").addEventListener("click", stopShare);
+
+function canvasToDataUrl(source) {
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { alpha: false });
+  const width = source.videoWidth || source.naturalWidth;
+  const height = source.videoHeight || source.naturalHeight;
+  if (!width || !height) throw new Error("Chart image is not ready yet.");
+  const scale = Math.min(1, 1500 / width, 1500 / height);
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+async function loadScreenshot(file) {
+  if (!file || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    toast("Choose a JPG, PNG or WebP screenshot."); return;
+  }
+  if (file.size > 8 * 1024 * 1024) { toast("Screenshot must be smaller than 8 MB."); return; }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    state.uploadedDataUrl = canvasToDataUrl(image);
+    $("previewPlaceholder").hidden = false;
+    $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Manual analysis only · upload a fresh screenshot for each check.</small>";
+    $("screenVideo").classList.remove("active");
+    $("captureMeta").textContent = `Screenshot ready · ${(file.size / 1024).toFixed(0)} KB`;
+    toast("Screenshot ready. Run manual analysis.");
+  } catch { toast("Could not read that image. Try another screenshot."); }
+  finally { URL.revokeObjectURL(url); $("uploadInput").value = ""; }
+}
+$("uploadInput").addEventListener("change", event => loadScreenshot(event.target.files?.[0]));
+
+function captureFrame() {
+  if (state.stream && $("screenVideo").readyState >= 2) return canvasToDataUrl($("screenVideo"));
+  if (state.uploadedDataUrl) return state.uploadedDataUrl;
+  throw new Error("Start screen sharing or upload a chart screenshot first.");
+}
+async function analyze({ automatic = false } = {}) {
+  if (state.busy) return;
+  if (automatic && !state.stream) return;
+  state.busy = true;
+  $("analyzeBtn").disabled = true;
+  $("analyzeBtn").textContent = "Analyzing chart…";
+  try {
+    const image = captureFrame();
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        image,
+        asset: $("assetInput").value.trim().slice(0, 40) || "Not specified",
+        timeframe: $("timeframeSelect").selectedOptions[0].text
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Analysis failed (${response.status})`);
+    displaySignal(data, automatic);
+  } catch (error) {
+    toast(error.message || "Analysis failed. Please retry.");
+  } finally {
+    state.busy = false;
+    $("analyzeBtn").disabled = false;
+    $("analyzeBtn").innerHTML = 'Analyze chart now <span>↗</span>';
+  }
+}
+$("analyzeBtn").addEventListener("click", () => analyze());
+
+function displaySignal(data, automatic) {
+  const signal = ["CALL", "PUT", "WAIT"].includes(data.signal) ? data.signal : "WAIT";
+  const quality = ["low", "medium", "high"].includes(data.data_quality) ? data.data_quality : "low";
+  const normalized = { ...data, signal: quality === "low" ? "WAIT" : signal, data_quality: quality };
+  const card = $("signalCard");
+  card.className = `signal-card ${normalized.signal.toLowerCase()}`;
+  $("signalValue").textContent = normalized.signal;
+  $("signalIcon").textContent = normalized.signal === "CALL" ? "↗" : normalized.signal === "PUT" ? "↘" : "◌";
+  $("signalSummary").textContent = normalized.signal === "WAIT"
+    ? "Evidence is mixed or image quality is insufficient. No signal."
+    : `Possible ${normalized.signal === "CALL" ? "upward" : "downward"} direction. Not a guaranteed outcome.`;
+  $("signalSide").innerHTML = automatic ? "AUTO<br>ANALYSIS" : "MANUAL<br>ANALYSIS";
+  const bull = clampScore(normalized.bullish_score), bear = clampScore(normalized.bearish_score);
+  $("bullScore").textContent = `${bull}/100`; $("bearScore").textContent = `${bear}/100`;
+  $("bullMeter").style.width = `${bull}%`; $("bearMeter").style.width = `${bear}%`;
+  $("confidenceValue").textContent = safeText(normalized.confidence, "LOW");
+  $("qualityValue").textContent = quality.toUpperCase();
+  $("detectedAsset").textContent = safeText(normalized.asset_detected, "unknown");
+  $("detectedTimeframe").textContent = safeText(normalized.timeframe_detected, "unknown");
+  $("reasonText").textContent = safeText(normalized.reason, "No explanation returned.");
+  $("cautionText").textContent = safeText(normalized.caution, "Visual analysis can be wrong.");
+  const now = new Date();
+  $("signalTimestamp").textContent = now.toLocaleTimeString();
+  const entry = {
+    id: makeId(), signal: normalized.signal, time: now.toISOString(),
+    asset: $("assetInput").value.trim() || "Unknown",
+    quality, confidence: safeText(normalized.confidence, "LOW"),
+    outcome: null, source: automatic ? "AUTO" : "MANUAL"
+  };
+  state.signals.unshift(entry);
+  state.signals = state.signals.slice(0, MAX_HISTORY);
+  persistJournal();
+  renderJournal();
+  if ($("voiceToggle").checked) announce(normalized);
+}
+function clampScore(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+}
+function makeId() {
+  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function renderJournal() {
+  const verified = state.signals.filter(item => item.outcome && item.outcome !== "UNCLEAR");
+  $("recordCount").textContent = state.signals.length;
+  $("verifiedCount").textContent = verified.length;
+  const host = $("historyList");
+  if (!state.signals.length) {
+    host.innerHTML = '<div class="empty-state">Your analyzed signals will appear here.</div>'; return;
+  }
+  host.innerHTML = state.signals.map(item => {
+    const date = new Date(item.time);
+    const time = Number.isNaN(date.getTime()) ? "Unknown time" : date.toLocaleString();
+    const klass = item.signal === "CALL" ? "call-text" : item.signal === "PUT" ? "put-text" : "wait-text";
+    const outcome = item.outcome ? `<span class="verified">Observed: ${escapeHtml(item.outcome)}</span>` : "";
+    const canVerify = !item.outcome && item.signal !== "WAIT";
+    return `<article class="history-item">
+      <div><b class="${klass}">${escapeHtml(item.signal)}</b> <small>· ${escapeHtml(item.asset)} · ${escapeHtml(item.source)}</small><br><small>${escapeHtml(time)}</small></div>
+      <div>${outcome || `<small>${escapeHtml(item.quality)} quality</small>`}</div>
+      <div class="history-actions">${canVerify ? `<button class="mini-button" data-verify="${escapeHtml(item.id)}">Record candle outcome</button>` : ""}</div>
+    </article>`;
+  }).join("");
+}
+$("historyList").addEventListener("click", event => {
+  const button = event.target.closest("[data-verify]");
+  if (!button) return;
+  $("outcomeSignalId").value = button.dataset.verify;
+  $("outcomeDialog").showModal();
+});
+$("outcomeDialog").addEventListener("click", event => {
+  const button = event.target.closest("[data-outcome]");
+  if (!button) return;
+  const item = state.signals.find(entry => entry.id === $("outcomeSignalId").value);
+  if (item) {
+    item.outcome = button.dataset.outcome;
+    persistJournal(); renderJournal();
+  }
+  $("outcomeDialog").close();
+});
+$("clearHistoryBtn").addEventListener("click", () => {
+  if (!state.signals.length || !confirm("Clear the saved signal journal on this browser?")) return;
+  state.signals = []; persistJournal(); renderJournal();
+});
+
+function announce(data) {
+  if (!("speechSynthesis" in window)) { toast("Speech output is not supported by this browser."); return; }
+  const asset = $("assetInput").value.trim() || "Selected asset";
+  const signal = data.signal;
+  const english = signal === "WAIT"
+    ? `${asset}. No trade signal. Market conditions are unclear. Please wait.`
+    : `${asset}. Next candle possible direction: ${signal}. Bullish evidence ${clampScore(data.bullish_score)}. Bearish evidence ${clampScore(data.bearish_score)}.`;
+  const bangla = signal === "WAIT"
+    ? `${asset}। বাজারের অবস্থা পরিষ্কার নয়। অপেক্ষা করুন। কোনো ট্রেড সিগন্যাল নেই।`
+    : `${asset}। পরবর্তী ক্যান্ডেলের সম্ভাব্য দিক ${signal === "CALL" ? "উপরের দিকে, কল" : "নিচের দিকে, পুট"}। বুলিশ স্কোর ${clampScore(data.bullish_score)} এবং বেয়ারিশ স্কোর ${clampScore(data.bearish_score)}।`;
+  const language = $("languageSelect").value;
+  const queue = language === "en" ? [[english, "en-US"]]
+    : language === "bn" ? [[bangla, "bn-BD"]]
+    : [[english, "en-US"], [bangla, "bn-BD"]];
+  queue.forEach(([text, lang]) => speak(text, lang));
+}
+function speak(text, lang) {
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = lang;
+  utterance.rate = 0.94;
+  const voices = speechSynthesis.getVoices();
+  const voice = voices.find(item => item.lang.toLowerCase() === lang.toLowerCase())
+    || voices.find(item => item.lang.toLowerCase().startsWith(lang.split("-")[0]));
+  if (voice) utterance.voice = voice;
+  speechSynthesis.speak(utterance);
+}
+
+function updateScheduleLabels() {
+  const enabled = $("autoToggle").checked;
+  const sharing = Boolean(state.stream);
+  $("scheduleTitle").textContent = !enabled ? "Automatic analysis is off"
+    : sharing ? "Automatic analysis is armed" : "Waiting for screen sharing";
+  $("scheduleHint").textContent = sharing
+    ? "A fresh frame is captured before the estimated candle boundary."
+    : "Auto mode requires an active screen share. Uploaded screenshots are manual-only.";
+}
+function schedulerTick() {
+  const timeframe = Number($("timeframeSelect").value);
+  const requestedLead = Number($("leadSelect").value);
+  const lead = Math.max(1, Math.min(requestedLead, timeframe - 1));
+  const now = Date.now();
+  const remainingMs = timeframe * 1000 - (now % (timeframe * 1000));
+  $("countdown").textContent = `${Math.ceil(remainingMs / 1000)}s`;
+  if (!$("autoToggle").checked || !state.stream || document.hidden || state.busy) return;
+  const boundary = Math.floor(now / (timeframe * 1000)) + 1;
+  const targetMs = boundary * timeframe * 1000 - lead * 1000;
+  if (now >= targetMs && now < targetMs + 900 && state.lastBoundary !== boundary) {
+    state.lastBoundary = boundary;
+    analyze({ automatic: true });
+  }
+}
+function startScheduler() {
+  clearInterval(state.timerId);
+  state.timerId = setInterval(schedulerTick, 200);
+  schedulerTick();
+}
+$("autoToggle").addEventListener("change", updateScheduleLabels);
+$("timeframeSelect").addEventListener("change", () => { state.lastBoundary = null; schedulerTick(); });
+$("leadSelect").addEventListener("change", () => { state.lastBoundary = null; schedulerTick(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) schedulerTick(); });
+window.addEventListener("beforeunload", () => {
+  if (state.stream) state.stream.getTracks().forEach(track => track.stop());
+  clearInterval(state.timerId);
+});
+
+loadJournal();
+checkHealth();
+startScheduler();
+updateScheduleLabels();
