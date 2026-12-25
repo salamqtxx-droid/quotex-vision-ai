@@ -394,7 +394,7 @@ app.use(express.static(path.join(__dirname, "public"), {
 
 const limiter = rateLimit({
   windowMs: 60_000,
-  limit: Number(process.env.MAX_REQUESTS_PER_MINUTE || 12),
+  limit: Number(process.env.MAX_REQUESTS_PER_MINUTE || 30),
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Too many analysis requests. Please wait a moment and try again." }
