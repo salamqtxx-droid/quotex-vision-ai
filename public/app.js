@@ -154,7 +154,7 @@ async function analyze({ automatic = false } = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         image,
-        asset: $("assetInput").value.trim().slice(0, 40) || "Not specified",
+        asset: $("assetInput").value.trim().slice(0, 40) || "Auto-detect from screenshot",
         timeframe: $("timeframeSelect").selectedOptions[0].text
       })
     });
@@ -190,6 +190,17 @@ function displaySignal(data, automatic) {
   $("qualityValue").textContent = quality.toUpperCase();
   $("detectedAsset").textContent = safeText(normalized.asset_detected, "unknown");
   $("detectedTimeframe").textContent = safeText(normalized.timeframe_detected, "unknown");
+  // Auto-select asset/pair (and timeframe) from what was detected in the chart.
+  const detectedAsset = safeText(normalized.asset_detected, "");
+  if (detectedAsset && detectedAsset.toLowerCase() !== "unknown") {
+    $("assetInput").value = detectedAsset.slice(0, 40);
+  }
+  const detectedSeconds = parseTimeframeSeconds(normalized.timeframe_detected);
+  if (detectedSeconds && [...$("timeframeSelect").options].some(option => Number(option.value) === detectedSeconds)) {
+    $("timeframeSelect").value = String(detectedSeconds);
+    state.lastBoundary = null;
+    schedulerTick();
+  }
   $("reasonText").textContent = safeText(normalized.reason, "No explanation returned.");
   $("cautionText").textContent = safeText(normalized.caution, "Visual analysis can be wrong.");
   const now = new Date();
@@ -205,6 +216,17 @@ function displaySignal(data, automatic) {
   persistJournal();
   renderJournal();
   if ($("voiceToggle").checked) announce(normalized);
+}
+function parseTimeframeSeconds(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim().toLowerCase();
+  const match = text.match(/(\d+)\s*(s|sec|second|m|min|minute|h|hour)/);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  if (unit.startsWith("h")) return amount * 3600;
+  if (unit.startsWith("m")) return amount * 60;
+  return amount;
 }
 function clampScore(value) {
   const n = Number(value);
