@@ -36,9 +36,9 @@ const MODEL = provider === "gemini" ? GEMINI_MODEL
 const visionReady = provider === "gemini" ? Boolean(GEMINI_API_KEY)
   : provider === "cloudflare" ? cloudflareReady : Boolean(openai);
 
-async function geminiRequest(model, prompt, mimeType, base64Data) {
+async function geminiRequest(model, prompt, mimeType, base64Data, fast = false) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35_000);
+  const timer = setTimeout(() => controller.abort(), fast ? 18_000 : 35_000);
   try {
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -78,7 +78,7 @@ async function geminiRequest(model, prompt, mimeType, base64Data) {
   }
 }
 
-async function analyzeWithGemini(prompt, imageDataUrl) {
+async function analyzeWithGemini(prompt, imageDataUrl, fast = false) {
   const match = imageDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/i);
   if (!match) throw Object.assign(new Error("Invalid image data"), { status: 400 });
   // gemini-flash-latest can return 503 "high demand"; fall back to pinned
@@ -88,25 +88,25 @@ async function analyzeWithGemini(prompt, imageDataUrl) {
   const models = [...new Set([GEMINI_MODEL, ...fallbackModels])];
   let lastError = null;
   for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < (fast ? 1 : 2); attempt++) {
       try {
-        return await geminiRequest(model, prompt, match[1].toLowerCase(), match[2]);
+        return await geminiRequest(model, prompt, match[1].toLowerCase(), match[2], fast);
       } catch (error) {
         lastError = error;
         const retryable = error?.name === "APIConnectionTimeoutError"
           || [429, 500, 502, 503, 504].includes(error?.status);
         console.warn(`Gemini model ${model} attempt ${attempt + 1} failed:`, error?.status || error?.name, error?.message);
         if (!retryable) throw error;
-        if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 1500));
+        if (attempt === 0) await new Promise(resolve => setTimeout(resolve, fast ? 500 : 1500));
       }
     }
   }
   throw lastError;
 }
 
-async function cloudflareRequest(model, prompt, imageDataUrl) {
+async function cloudflareRequest(model, prompt, imageDataUrl, fast = false) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45_000);
+  const timer = setTimeout(() => controller.abort(), fast ? 20_000 : 45_000);
   try {
     const response = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/${model}`,
@@ -156,14 +156,14 @@ async function cloudflareRequest(model, prompt, imageDataUrl) {
   }
 }
 
-async function analyzeWithCloudflare(prompt, imageDataUrl) {
+async function analyzeWithCloudflare(prompt, imageDataUrl, fast = false) {
   const fallbackModels = (process.env.CLOUDFLARE_FALLBACK_MODELS || "@cf/meta/llama-4-scout-17b-16e-instruct")
     .split(",").map(m => m.trim()).filter(Boolean);
   const models = [...new Set([CLOUDFLARE_MODEL, ...fallbackModels])];
   let lastError = null;
   for (const model of models) {
     try {
-      const text = await cloudflareRequest(model, prompt, imageDataUrl);
+      const text = await cloudflareRequest(model, prompt, imageDataUrl, fast);
       if (text) return text;
       lastError = new Error("Cloudflare returned an empty response");
     } catch (error) {
@@ -175,9 +175,9 @@ async function analyzeWithCloudflare(prompt, imageDataUrl) {
   throw lastError;
 }
 
-async function askPrimary(prompt, image) {
-  if (provider === "gemini") return analyzeWithGemini(prompt, image);
-  if (provider === "cloudflare") return analyzeWithCloudflare(prompt, image);
+async function askPrimary(prompt, image, fast = false) {
+  if (provider === "gemini") return analyzeWithGemini(prompt, image, fast);
+  if (provider === "cloudflare") return analyzeWithCloudflare(prompt, image, fast);
   const result = await openai.responses.create({
     model: OPENAI_MODEL,
     input: [{
@@ -191,15 +191,15 @@ async function askPrimary(prompt, image) {
   return result.output_text || "";
 }
 
-async function askModel(prompt, image) {
+async function askModel(prompt, image, fast = false) {
   try {
-    return await askPrimary(prompt, image);
+    return await askPrimary(prompt, image, fast);
   } catch (error) {
     // Automatic Cloudflare fallback: Gemini/OpenAI busy, quota or down.
     if (provider !== "cloudflare" && cloudflareReady) {
       console.warn(`Primary provider ${provider} failed, trying Cloudflare fallback:`,
         error?.status || error?.name, error?.message);
-      return analyzeWithCloudflare(prompt, image);
+      return analyzeWithCloudflare(prompt, image, fast);
     }
     throw error;
   }
@@ -325,7 +325,7 @@ Return one JSON object only, with exactly these fields:
 }
 Rules: use CALL only if bullish_score is ${minScore} or more, PUT only if bearish_score is ${minScore} or more, otherwise WAIT. Score honestly; do not inflate to reach that number. If data_quality is low, signal MUST be WAIT and confidence MUST be LOW. Never claim guaranteed profits or tell the user to invest a particular amount.`;
 
-    const textOutput = await askModel(prompt, image);
+    const textOutput = await askModel(prompt, image, req.body?.fast === true);
     const jsonMatch = textOutput.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return res.status(502).json({ error: "The AI response could not be read. Capture the chart again." });
 
