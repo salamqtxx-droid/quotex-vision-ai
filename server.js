@@ -478,6 +478,10 @@ Reversal candlestick patterns (stronger at support/resistance or after extended 
 Bullish: Abandoned Baby Bottom, Bullish Engulfing, Bullish Doji Star, Bullish Harami, Piercing Line, Morning Star, Hammer (small body, lower shadow 2x+ body, at bottom), Inverted Hammer, Dragonfly Doji, Tweezer Bottoms.
 Bearish: Abandoned Baby Top, Bearish Engulfing, Bearish Doji Star, Bearish Harami, Dark Cloud Cover, Evening Star, Hanging Man (at top), Shooting Star, Gravestone Doji, Tweezer Tops.
 Indecision: Doji, Spinning Top High Wave — these alone mean WAIT unless trend + level confirm direction (strategy 2).
+ENTRY RULES (strict, from the user):
+- NEVER signal an entry in the middle of a candle. Entry is only at candle opening (first seconds of the new candle), based on the just-closed candle.
+- Safety margin required: CALL only if opening price still has room above (not already pushed into resistance/top); PUT only if room below (not already pushed into support/bottom). If price already moved strongly in the signal direction before opening, margin is gone -> WAIT.
+- Mid-candle entry increases loss chance; when in doubt, WAIT for the next candle opening.
 SCORING: when a checklist strategy or named pattern clearly matches AND trend/level agree, score that side 75-90. Pattern alone without trend/level agreement: 65-74. No pattern and mixed candles: both sides below 65 and WAIT. Do not default to WAIT when a clear pattern + trend alignment is visible.
 If the chart is unclear, cropped, too small, obscured, or the candle sequence cannot be read, choose WAIT and set data_quality to "low".
 Scores are subjective visual-evidence scores, NOT calibrated probabilities, win rates, or likelihood guarantees.
