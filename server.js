@@ -346,8 +346,10 @@ async function askEnsemble(prompt, image, fast = false) {
   const primary = results[0].data;
   const noChartVotes = results.filter(r => r.data.chart_visible === false).length;
   const chartVisible = noChartVotes * 2 <= results.length;
+  const prices = results.map(r => r.data.current_price).filter(x => Number.isFinite(x)).sort((a,b)=>a-b);
   const merged = {
     ...primary,
+    current_price: prices.length ? prices[Math.floor(prices.length/2)] : null,
     chart_visible: chartVisible,
     bullish_score: bullish,
     bearish_score: bearish,
@@ -519,6 +521,7 @@ Return one JSON object only, with exactly these fields:
   "confidence": "LOW" | "MEDIUM" | "HIGH",
   "data_quality": "low" | "medium" | "high",
   "asset_detected": "visible label or unknown",
+  "current_price": number or null (read the visible current price label exactly; null if not readable, never guess),
   "timeframe_detected": "visible timeframe or unknown",
   "reason": "one or two concise sentences",
   "caution": "one concise limitation"
