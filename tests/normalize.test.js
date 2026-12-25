@@ -43,3 +43,9 @@ test("limits model-supplied text fields", () => {
   assert.equal(result.reason.length, 240);
   assert.equal(result.asset_detected.length, 40);
 });
+test("applies the chosen score threshold", () => {
+  const base = { confidence: "HIGH", data_quality: "high" };
+  assert.equal(normalizeAnalysis({ ...base, signal: "CALL", bullish_score: 79, bearish_score: 20 }, 80).signal, "WAIT");
+  assert.equal(normalizeAnalysis({ ...base, signal: "CALL", bullish_score: 72, bearish_score: 20 }).signal, "CALL");
+  assert.equal(normalizeAnalysis({ ...base, signal: "PUT", bullish_score: 20, bearish_score: 80 }).signal, "PUT");
+});
