@@ -437,7 +437,9 @@ app.get("/api/config", (_req, res) => {
     minScore: Number(process.env.APP_MIN_SCORE || 65),
     timeframeSeconds: Number(process.env.APP_TIMEFRAME_SECONDS || 60),
     notice: process.env.APP_NOTICE || "",
-    version: process.env.APP_VERSION_LABEL || "5.8"
+    version: process.env.APP_VERSION_LABEL || "9.0",
+    minVersionCode: Number(process.env.APP_MIN_VERSION_CODE || 66),
+    latestVersionCode: Number(process.env.APP_LATEST_VERSION_CODE || 66)
   });
 });
 
