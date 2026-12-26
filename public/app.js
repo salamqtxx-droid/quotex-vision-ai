@@ -189,7 +189,7 @@ async function analyze({ automatic = false } = {}) {
 $("analyzeBtn").addEventListener("click", () => analyze());
 
 
-function drawLevels(data) {
+function drawLevels(data) { const cv0=$("levelCanvas"); if(cv0){const c=cv0.getContext("2d"); c&&c.clearRect(0,0,cv0.width,cv0.height);} return; // levels removed, signal only
   const wrap = $("previewWrap"), cv = $("levelCanvas"); if (!wrap || !cv) return;
   cv.width = wrap.clientWidth; cv.height = wrap.clientHeight;
   const ctx = cv.getContext("2d"); ctx.clearRect(0,0,cv.width,cv.height);
