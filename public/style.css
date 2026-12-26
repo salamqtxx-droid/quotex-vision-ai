@@ -6,3 +6,5 @@
 .preview-placeholder{line-height:1.5}#shotPreview{display:none;width:100%;height:auto}#shotPreview.show{display:block}
 
 .preview-placeholder[hidden]{display:none!important}
+
+video.active{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#03070d}
