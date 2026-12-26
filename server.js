@@ -343,6 +343,11 @@ async function askEnsemble(prompt, image, fast = false) {
     if (majority === "CALL") bullish = Math.max(bullish, avg(winners, "bullish_score"));
     else bearish = Math.max(bearish, avg(winners, "bearish_score"));
   }
+  const medianLevel = (rs, key) => {
+    const ys = rs.map(r => r.data[key]?.y_percent).filter(x => Number.isFinite(x)).sort((a,b)=>a-b);
+    const ps = rs.map(r => r.data[key]?.price).filter(x => Number.isFinite(x)).sort((a,b)=>a-b);
+    return ys.length ? { price: ps.length ? ps[Math.floor(ps.length/2)] : null, y_percent: ys[Math.floor(ys.length/2)] } : null;
+  };
   const primary = results[0].data;
   const noChartVotes = results.filter(r => r.data.chart_visible === false).length;
   const chartVisible = noChartVotes * 2 <= results.length;
@@ -350,6 +355,8 @@ async function askEnsemble(prompt, image, fast = false) {
   const merged = {
     ...primary,
     current_price: prices.length ? prices[Math.floor(prices.length/2)] : null,
+    support_level: medianLevel(results, "support_level"),
+    resistance_level: medianLevel(results, "resistance_level"),
     chart_visible: chartVisible,
     bullish_score: bullish,
     bearish_score: bearish,
@@ -534,6 +541,8 @@ Return one JSON object only, with exactly these fields:
   "data_quality": "low" | "medium" | "high",
   "asset_detected": "visible label or unknown",
   "current_price": number or null (read the visible current price label exactly; null if not readable, never guess),
+  "support_level": {"price": number or null, "y_percent": number 0-100} (strongest support: price read from axis, y_percent = vertical position in the image from top; null price if none),
+  "resistance_level": {"price": number or null, "y_percent": number 0-100} (strongest resistance, same format),
   "timeframe_detected": "visible timeframe or unknown",
   "reason": "one or two concise sentences",
   "caution": "one concise limitation"
