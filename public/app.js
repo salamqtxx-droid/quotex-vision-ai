@@ -185,7 +185,30 @@ async function analyze({ automatic = false } = {}) {
 }
 $("analyzeBtn").addEventListener("click", () => analyze());
 
+
+function drawLevels(data) {
+  const wrap = $("previewWrap"), cv = $("levelCanvas"); if (!wrap || !cv) return;
+  cv.width = wrap.clientWidth; cv.height = wrap.clientHeight;
+  const ctx = cv.getContext("2d"); ctx.clearRect(0,0,cv.width,cv.height);
+  const line = (lv, color, label) => { if (!lv || lv.y_percent == null) return;
+    const y = cv.height * lv.y_percent / 100; ctx.strokeStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(cv.width,y); ctx.stroke();
+    ctx.fillStyle = color; ctx.font = "bold 12px monospace";
+    ctx.fillText(label + (lv.price != null ? " " + lv.price : ""), 6, Math.max(12, y - 4)); };
+  line(data.support_level, "#2ecc71", "SUPPORT");
+  line(data.resistance_level, "#ff4d4d", "RESISTANCE");
+  line(data.hidden_support, "#7fdbca", "HIDDEN S");
+  line(data.hidden_resistance, "#ffab91", "HIDDEN R");
+  const trend = (tr) => { if (!tr) return;
+    ctx.strokeStyle = tr.direction === "up" ? "#2ecc71" : tr.direction === "down" ? "#ff4d4d" : "#ffd166";
+    ctx.lineWidth = 2; ctx.beginPath();
+    ctx.moveTo(cv.width*tr.x1_percent/100, cv.height*tr.y1_percent/100);
+    ctx.lineTo(cv.width*tr.x2_percent/100, cv.height*tr.y2_percent/100); ctx.stroke(); };
+  trend(data.trend_line); trend(data.trend_line_upper);
+}
+
 function displaySignal(data, automatic, capturedAt, selectedTimeframe) {
+  drawLevels(data);
   const signal = ["CALL", "PUT", "WAIT"].includes(data.signal) ? data.signal : "WAIT";
   const quality = ["low", "medium", "high"].includes(data.data_quality) ? data.data_quality : "low";
   const normalized = { ...data, signal: quality === "low" ? "WAIT" : signal, data_quality: quality };
