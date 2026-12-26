@@ -4,3 +4,5 @@
 @media(max-width:600px){.app-shell{padding:14px 12px 22px}.intro{padding:31px 3px 25px;min-height:0}.orb{display:none}h1{font-size:39px;letter-spacing:-1.8px}.intro-tags{gap:8px 13px}.panel{padding:15px;border-radius:13px}.field-grid{grid-template-columns:1fr 1fr;gap:10px}.side-column{grid-template-columns:1fr}.metric-grid{grid-template-columns:repeat(2,1fr)}.signal-card{grid-template-columns:35px minmax(0,1fr)}.signal-icon{width:34px;height:34px}.signal-side{display:none}.explanation{grid-template-columns:1fr;gap:10px}.app-shell footer{flex-direction:column}.action-row .button{flex:1}.upload-button{justify-content:center}}
 @media(max-width:370px){.field-grid{grid-template-columns:1fr}.score-grid{grid-template-columns:1fr}.brand strong{font-size:11px}.top-status{font-size:9px}}
 .preview-placeholder{line-height:1.5}#shotPreview{display:none;width:100%;height:auto}#shotPreview.show{display:block}
+
+.preview-placeholder[hidden]{display:none!important}
