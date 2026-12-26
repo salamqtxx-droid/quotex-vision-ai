@@ -71,6 +71,7 @@ function setSharingUI(active) {
   $("shareBadge").textContent = active ? "SCREEN CONNECTED" : "NOT CONNECTED";
   $("shareBadge").style.color = active ? "var(--green)" : "";
   $("screenVideo").classList.toggle("active", active);
+  if (active) $("shotPreview").style.display = "none";
   $("previewPlaceholder").hidden = active;
   $("captureMeta").textContent = active ? "Live screen source connected · frames captured on demand" : "Waiting for chart input";
   updateScheduleLabels();
@@ -129,8 +130,8 @@ async function loadScreenshot(file) {
     await image.decode();
     state.uploadedDataUrl = canvasToDataUrl(image);
     state.shotAt = Math.min(Date.now(), file.lastModified || Date.now());
-    $("previewPlaceholder").hidden = false;
-    $("previewPlaceholder").innerHTML = "<span class='preview-icon'>✓</span><b>Screenshot loaded</b><small>Auto analysis starting · signal candle shurur 10 sec age pete screenshot ta candle close er 25-30 sec age upload koro.</small>";
+    $("previewPlaceholder").hidden = true;
+    const sp = $("shotPreview"); sp.src = state.uploadedDataUrl; sp.style.display = "block";
     $("screenVideo").classList.remove("active");
     $("captureMeta").textContent = `Screenshot ready · ${(file.size / 1024).toFixed(0)} KB · auto analyzing`;
     toast("Screenshot ready. Auto analysis starting…");
