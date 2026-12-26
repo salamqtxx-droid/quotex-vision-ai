@@ -357,6 +357,7 @@ async function askEnsemble(prompt, image, fast = false) {
     current_price: prices.length ? prices[Math.floor(prices.length/2)] : null,
     support_level: medianLevel(results, "support_level"),
     resistance_level: medianLevel(results, "resistance_level"),
+    trend_line: results.map(r => r.data.trend_line).find(t => t && Number.isFinite(t.x1_percent)) || null,
     chart_visible: chartVisible,
     bullish_score: bullish,
     bearish_score: bearish,
@@ -543,6 +544,7 @@ Return one JSON object only, with exactly these fields:
   "current_price": number or null (read the visible current price label exactly; null if not readable, never guess),
   "support_level": {"price": number or null, "y_percent": number 0-100} (strongest support: price read from axis, y_percent = vertical position in the image from top; null price if none),
   "resistance_level": {"price": number or null, "y_percent": number 0-100} (strongest resistance, same format),
+  "trend_line": {"x1_percent": number 0-100, "y1_percent": number 0-100, "x2_percent": number 0-100, "y2_percent": number 0-100, "direction": "up"|"down"|"sideway"} or null (main trend line through swing lows if up, swing highs if down; positions in image percent from left/top),
   "timeframe_detected": "visible timeframe or unknown",
   "reason": "one or two concise sentences",
   "caution": "one concise limitation"
