@@ -155,6 +155,8 @@ async function analyze({ automatic = false } = {}) {
   $("analyzeBtn").textContent = "Analyzing chart…";
   try {
     const image = captureFrame();
+    const sp=$("shotPreview"); sp.src=image; sp.classList.add("show");
+    $("screenVideo").classList.remove("active"); $("previewPlaceholder").hidden=true;
     const capturedAt = state.stream ? Date.now() : state.shotAt;
     const timeframe = Number($("timeframeSelect").value);
     const startedAt = Date.now();
@@ -209,7 +211,7 @@ function drawLevels(data) {
 }
 
 function displaySignal(data, automatic, capturedAt, selectedTimeframe) {
-  drawLevels(data);
+  requestAnimationFrame(()=>drawLevels(data)); setTimeout(()=>drawLevels(data),300);
   const signal = ["CALL", "PUT", "WAIT"].includes(data.signal) ? data.signal : "WAIT";
   const quality = ["low", "medium", "high"].includes(data.data_quality) ? data.data_quality : "low";
   const normalized = { ...data, signal: quality === "low" ? "WAIT" : signal, data_quality: quality };
